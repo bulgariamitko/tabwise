@@ -323,6 +323,7 @@ struct SettingsView: View {
                 Text("Claude Code asks before an rm it can't check (\"Dangerous rm operation on …\", \"can't be sure it read this command…\"). On: auto-allow answers Yes to those too. Off: you're asked, while the rest of auto-allow goes on.")
                     .font(.caption).foregroundStyle(.secondary)
                     .padding(.leading, 18)
+                MicrophoneRow()
                 Toggle("Built-in status line", isOn: $statusLine)
                     .onChange(of: statusLine) { _, v in DeckSettings.builtInStatusLine = v }
                 Text("Shows model, effort, rate limits, tokens, git and session time under Claude's input box. Applies to sessions started or restarted after changing it. Turn off to use your own Claude Code status line setting.")

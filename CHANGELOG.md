@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.27
+
+- Voice mode works inside Tabwise: Tabwise never asked macOS for the microphone, so Claude Code's recordings hung with no popup and Tabwise wasn't listed in Privacy & Security → Microphone. Settings → Sessions → "Microphone for voice mode" asks for it, or opens Privacy & Security if you said no before
+
 ## 0.1.26
 
 - "Also answer Yes when a command deletes files" (Settings → Sessions, under Auto-allow) is now off by default: Claude Code asks you before an rm it can't check, unless you turn it on
