@@ -7,7 +7,8 @@ import AppKit
 /// Layout of the backup folder:
 ///   manifest.json                    who/when
 ///   app/                             tabs, closed tabs, names/pins/notes, prompts, preferences
-///   conversations/<project>/…        transcripts (+ subagent runs and Claude's per-project memory)
+///   conversations/<project>/…        transcripts (+ subagent runs and Claude's per-project memory), .xz-compressed
+///                                    except small files
 @MainActor
 final class BackupManager: ObservableObject {
     struct Manifest: Codable {
@@ -22,6 +23,8 @@ final class BackupManager: ObservableObject {
 
     @Published private(set) var lastBackup: Date? = UserDefaults.standard.object(forKey: "lastBackupDate") as? Date
     @Published private(set) var lastBytes: Int64 = Int64(UserDefaults.standard.integer(forKey: "lastBackupBytes"))
+    /// What the backup folder's conversations take (compressed).
+    @Published private(set) var lastStoredBytes: Int64 = Int64(UserDefaults.standard.integer(forKey: "lastBackupStoredBytes"))
     @Published private(set) var running = false
     @Published private(set) var status: String?
     @Published var restoreProgress: (done: Int, total: Int)?
@@ -50,6 +53,13 @@ final class BackupManager: ObservableObject {
         if let override = ProcessInfo.processInfo.environment["TABWISE_BACKUP_DIR"] { return URL(fileURLWithPath: override) }
         if let custom = customFolder { return URL(fileURLWithPath: custom).appendingPathComponent("Tabwise Backup") }
         return iCloudAvailable ? iCloudDrive.appendingPathComponent("Tabwise Backup") : nil
+    }
+
+    /// "Last backup 5 minutes ago · 4.5 GB of conversations, 1.2 GB compressed"
+    static func summary(last: Date, bytes: Int64, stored: Int64) -> String {
+        let f = { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+        let when = "Last backup \(last.formatted(.relative(presentation: .named)))"
+        return stored > 0 ? "\(when) · \(f(bytes)) of conversations, \(f(stored)) compressed" : "\(when) · \(f(bytes))"
     }
 
     static var destinationName: String {
@@ -88,46 +98,162 @@ final class BackupManager: ObservableObject {
         writeManifest(root: root, tabs: tabCount, conversations: nil, bytes: nil)
     }
 
-    /// Copies new or grown transcripts (append-only, so bigger = newer), their subagent runs, and
-    /// Claude's per-project memory. Runs in the background.
+    /// Backs up new or grown transcripts (append-only, so bigger = newer), their subagent runs, and
+    /// Claude's per-project memory, compressed (.xz) so they take about a quarter of the space. Also converts
+    /// what an older Tabwise stored uncompressed. Runs in the background.
     func backupConversations(sessionIds: Set<String>, items: [HistoryItem], tabCount: Int) {
         guard Self.enabled, Self.includeConversations, !running, let root = Self.root else { return }
         running = true
         status = "Backing up conversations…"
         let paths = items.filter { sessionIds.contains($0.id) }.map { URL(fileURLWithPath: $0.path) }
+        let index = XZIndex(url: stateDir.appendingPathComponent("backup-index.json"))
         Task.detached(priority: .background) {
             let dest = root.appendingPathComponent("conversations")
-            var bytes: Int64 = 0
-            var projects = Set<URL>()
-            for src in paths {
-                let project = src.deletingLastPathComponent()
-                projects.insert(project)
-                let target = dest.appendingPathComponent(project.lastPathComponent)
-                bytes += Self.mirror(src, to: target.appendingPathComponent(src.lastPathComponent))
+            let total = Counter()
+            let projects = Set(paths.map { $0.deletingLastPathComponent() })
+            Self.forEach(paths, workers: 3) { src in
+                let target = dest.appendingPathComponent(src.deletingLastPathComponent().lastPathComponent)
+                total.add(Self.backUp(src, to: target.appendingPathComponent(src.lastPathComponent), index: index))
                 // Subagent runs live in <project>/<session>/…
-                let sessionDir = project.appendingPathComponent(src.deletingPathExtension().lastPathComponent)
-                bytes += Self.mirrorTree(sessionDir, to: target.appendingPathComponent(sessionDir.lastPathComponent))
+                let sessionDir = src.deletingPathExtension()
+                total.add(Self.backUpTree(sessionDir, to: target.appendingPathComponent(sessionDir.lastPathComponent), index: index))
+                index.saveNow(every: 25)
             }
             for project in projects {
-                bytes += Self.mirrorTree(project.appendingPathComponent("memory"),
-                                         to: dest.appendingPathComponent(project.lastPathComponent).appendingPathComponent("memory"))
+                total.add(Self.backUpTree(project.appendingPathComponent("memory"),
+                                          to: dest.appendingPathComponent(project.lastPathComponent).appendingPathComponent("memory"),
+                                          index: index))
             }
-            let total = bytes
+            Self.compressLeftovers(in: dest, index: index)
+            index.saveNow()
+            let bytes = total.value
+            let stored = Self.folderSize(dest)
             let count = paths.count
             await MainActor.run {
                 self.running = false
                 self.status = nil
                 self.lastBackup = Date()
-                self.lastBytes = total
+                self.lastBytes = bytes
+                self.lastStoredBytes = stored
                 UserDefaults.standard.set(Date(), forKey: "lastBackupDate")
-                UserDefaults.standard.set(Int(total), forKey: "lastBackupBytes")
-                self.writeManifest(root: root, tabs: tabCount, conversations: count, bytes: total)
+                UserDefaults.standard.set(Int(bytes), forKey: "lastBackupBytes")
+                UserDefaults.standard.set(Int(stored), forKey: "lastBackupStoredBytes")
+                self.writeManifest(root: root, tabs: tabCount, conversations: count, bytes: bytes)
+            }
+        }
+    }
+
+    /// Files worth compressing: transcripts, and anything else that isn't tiny.
+    nonisolated static func shouldCompress(_ url: URL, size: Int64) -> Bool {
+        url.pathExtension != "xz" && (url.pathExtension == "jsonl" || size >= 16 * 1024)
+    }
+
+    nonisolated private static func fileSize(_ url: URL) -> Int64? {
+        ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value
+    }
+
+    /// Backs `src` up as `dst` (small files) or `dst.xz`. A transcript that grew gets only its new part compressed
+    /// and appended; the .xz is written in place, never replaced, so iCloud's Recently Deleted doesn't fill up.
+    /// Once the .xz holds everything, an uncompressed `dst` left by an older Tabwise is removed.
+    /// Returns the size of `src` that's backed up.
+    nonisolated static func backUp(_ src: URL, to dst: URL, index: XZIndex) -> Int64 {
+        guard let size = fileSize(src) else { return 0 }
+        guard shouldCompress(src, size: size) else { return mirror(src, to: dst) }
+        let fm = FileManager.default
+        let xz = dst.appendingPathExtension("xz")
+        let known = index.info(for: xz)
+        let sameStart = known.map { $0.length <= size && XZ.fingerprint(of: src, upTo: $0.length) == $0.tail } ?? false
+        if let known, sameStart, known.length == size {
+            if src != dst, fm.fileExists(atPath: dst.path) { try? fm.removeItem(at: dst) }
+            return size
+        }
+        guard let reader = try? FileHandle(forReadingFrom: src) else { return 0 }
+        defer { try? reader.close() }
+        try? fm.createDirectory(at: xz.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: xz.path) { fm.createFile(atPath: xz.path, contents: nil) }
+        guard let writer = try? FileHandle(forWritingTo: xz) else { return 0 }
+        defer { try? writer.close() }
+        var from: Int64 = 0
+        do {
+            if let known, sameStart {
+                from = known.length
+                try writer.seekToEnd()
+            } else {
+                // New, or changed some other way: rewrite the same file in place.
+                try writer.truncate(atOffset: 0)
+            }
+            let length = from + (try XZ.compress(reader, from: UInt64(from), to: writer))
+            try writer.synchronize()
+            guard let tail = XZ.fingerprint(of: src, upTo: length) else { throw CocoaError(.fileReadUnknown) }
+            index.set(xz, XZ.Info(length: length, tail: tail, stored: Int64(try writer.offset())))
+            if let date = (try? fm.attributesOfItem(atPath: src.path))?[.modificationDate] as? Date {
+                try? fm.setAttributes([.modificationDate: date], ofItemAtPath: xz.path)
+            }
+            // The uncompressed copy (or, when converting, the file itself) is no longer needed.
+            if fm.fileExists(atPath: dst.path) { try? fm.removeItem(at: dst) }
+            return length
+        } catch {
+            index.set(xz, nil) // worked out again (or rewritten) next time
+            return 0
+        }
+    }
+
+    nonisolated private static func backUpTree(_ src: URL, to dst: URL, index: XZIndex) -> Int64 {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: src.path, isDirectory: &isDir), isDir.boolValue,
+              let walker = fm.enumerator(at: src, includingPropertiesForKeys: [.isRegularFileKey]) else { return 0 }
+        var bytes: Int64 = 0
+        for case let file as URL in walker where (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            && !file.lastPathComponent.hasPrefix(".") { // skip lock and temp files
+            let rel = file.path.dropFirst(src.path.count + 1)
+            bytes += backUp(file, to: dst.appendingPathComponent(String(rel)), index: index)
+        }
+        return bytes
+    }
+
+    /// Uncompressed files in the backup (from an older Tabwise, or conversations this Mac no longer has):
+    /// compress each into its .xz and remove it. Kept whole when its .xz already holds as much.
+    nonisolated private static func compressLeftovers(in folder: URL, index: XZIndex) {
+        let fm = FileManager.default
+        guard let walker = fm.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey]) else { return }
+        var plain: [URL] = []
+        for case let f as URL in walker where !f.lastPathComponent.hasPrefix(".") {
+            let v = try? f.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            if v?.isRegularFile == true, shouldCompress(f, size: Int64(v?.fileSize ?? 0)) { plain.append(f) }
+        }
+        forEach(plain, workers: 3) { f in
+            guard let size = fileSize(f) else { return }
+            if let known = index.info(for: f.appendingPathExtension("xz")), known.length >= size {
+                try? fm.removeItem(at: f)
+            } else {
+                _ = backUp(f, to: f, index: index)
+            }
+            index.saveNow(every: 25)
+        }
+    }
+
+    nonisolated private static func folderSize(_ folder: URL) -> Int64 {
+        guard let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+        var total: Int64 = 0
+        for case let f as URL in walker { total += Int64((try? f.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
+        return total
+    }
+
+    /// Runs `body` on `items` with a few threads (compressing is CPU-bound, one file per thread).
+    nonisolated private static func forEach<T>(_ items: [T], workers: Int, _ body: (T) -> Void) {
+        let next = Counter()
+        DispatchQueue.concurrentPerform(iterations: min(workers, max(items.count, 1))) { _ in
+            while true {
+                let i = Int(next.add(1)) - 1
+                guard i < items.count else { return }
+                body(items[i])
             }
         }
     }
 
     /// Bring `dst` up to date with `src`. Returns the file's size.
-    /// Never deletes or replaces the copy: in iCloud a replaced file lands in Recently Deleted and keeps
+    /// Never replaces the copy: in iCloud a replaced file lands in Recently Deleted and keeps
     /// using storage for 30 days. Transcripts only ever grow, so usually just the new tail is appended.
     nonisolated private static func mirror(_ src: URL, to dst: URL) -> Int64 {
         let fm = FileManager.default
@@ -159,6 +285,31 @@ final class BackupManager: ObservableObject {
         return size
     }
 
+    /// Decompresses a backed-up .xz next to `dst` and puts it in place if it holds more than `local` bytes.
+    nonisolated static func restoreCompressed(_ xz: URL, to dst: URL, ifBiggerThan local: Int64) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let tmp = dst.deletingLastPathComponent().appendingPathComponent(".\(dst.lastPathComponent).restoring")
+        fm.createFile(atPath: tmp.path, contents: nil)
+        defer { try? fm.removeItem(at: tmp) }
+        guard let out = try? FileHandle(forWritingTo: tmp) else { return }
+        var length: Int64 = 0
+        let ok = XZ.decompress(xz) { piece in
+            try out.write(contentsOf: piece)
+            length += Int64(piece.count)
+        }
+        try? out.close()
+        guard ok, length > local else { return }
+        if let date = (try? fm.attributesOfItem(atPath: xz.path))?[.modificationDate] as? Date {
+            try? fm.setAttributes([.modificationDate: date], ofItemAtPath: tmp.path)
+        }
+        if fm.fileExists(atPath: dst.path) {
+            _ = try? fm.replaceItemAt(dst, withItemAt: tmp)
+        } else {
+            try? fm.moveItem(at: tmp, to: dst)
+        }
+    }
+
     /// Whether the last 64 KB before `length` match, i.e. `dst` is an older, shorter copy of `src`.
     nonisolated private static func sameStart(_ src: URL, _ dst: URL, length: Int64) -> Bool {
         func tail(_ url: URL) -> Data? {
@@ -170,20 +321,6 @@ final class BackupManager: ObservableObject {
         }
         guard let a = tail(src), let b = tail(dst) else { return false }
         return a == b
-    }
-
-    nonisolated private static func mirrorTree(_ src: URL, to dst: URL) -> Int64 {
-        let fm = FileManager.default
-        var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: src.path, isDirectory: &isDir), isDir.boolValue,
-              let walker = fm.enumerator(at: src, includingPropertiesForKeys: [.isRegularFileKey]) else { return 0 }
-        var bytes: Int64 = 0
-        for case let file as URL in walker where (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-            && !file.lastPathComponent.hasPrefix(".") { // skip lock and temp files
-            let rel = file.path.dropFirst(src.path.count + 1)
-            bytes += mirror(file, to: dst.appendingPathComponent(String(rel)))
-        }
-        return bytes
     }
 
     private func writeManifest(root: URL, tabs: Int, conversations: Int?, bytes: Int64?) {
@@ -270,11 +407,16 @@ final class BackupManager: ObservableObject {
                     if encOld != encNew, rel.hasPrefix(encOld) { rel = encNew + rel.dropFirst(encOld.count) }
                     let target = ProcessInfo.processInfo.environment["TABWISE_TEST_PROJECTS_DIR"].map { URL(fileURLWithPath: $0) }
                         ?? Registry.projectsDir // test hook: restore somewhere harmless
-                    let dst = target.appendingPathComponent(rel)
+                    let compressed = f.pathExtension == "xz"
+                    let dst = target.appendingPathComponent(compressed ? String(rel.dropLast(3)) : rel)
                     // Never shrink a local transcript: only copy when missing or the backup is bigger.
                     let local = ((try? FileManager.default.attributesOfItem(atPath: dst.path))?[.size] as? NSNumber)?.int64Value ?? -1
-                    let remote = ((try? FileManager.default.attributesOfItem(atPath: f.path))?[.size] as? NSNumber)?.int64Value ?? 0
-                    if remote > local { _ = Self.mirror(f, to: dst) }
+                    if compressed {
+                        Self.restoreCompressed(f, to: dst, ifBiggerThan: local)
+                    } else {
+                        let remote = ((try? FileManager.default.attributesOfItem(atPath: f.path))?[.size] as? NSNumber)?.int64Value ?? 0
+                        if remote > local { _ = Self.mirror(f, to: dst) }
+                    }
                     done += 1
                     let d = done
                     if d % 10 == 0 || d == total { await MainActor.run { self.restoreProgress = (d, total) } }
@@ -285,5 +427,54 @@ final class BackupManager: ObservableObject {
             await copy(rest)
             await MainActor.run { self.restoreProgress = nil }
         }
+    }
+}
+
+/// A thread-safe running total.
+final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n: Int64 = 0
+    var value: Int64 { lock.withLock { n } }
+    @discardableResult func add(_ x: Int64) -> Int64 { lock.withLock { n += x; return n } }
+}
+
+/// What each .xz in the backup holds (length and a fingerprint of its end), so an hourly backup can append
+/// without decompressing anything. Kept on this Mac only; anything missing or stale (the file changed size,
+/// say another Mac wrote it) is worked out from the file itself.
+final class XZIndex: @unchecked Sendable {
+    private let url: URL
+    private let lock = NSLock()
+    private var map: [String: XZ.Info]
+    private var changes = 0
+
+    init(url: URL) {
+        self.url = url
+        map = (try? JSONDecoder().decode([String: XZ.Info].self, from: Data(contentsOf: url))) ?? [:]
+    }
+
+    /// Nil when there's no such file or it's damaged.
+    func info(for xz: URL) -> XZ.Info? {
+        guard let stored = ((try? FileManager.default.attributesOfItem(atPath: xz.path))?[.size] as? NSNumber)?.int64Value else {
+            if lock.withLock({ map[xz.path] }) != nil { set(xz, nil) }
+            return nil
+        }
+        if let known = lock.withLock({ map[xz.path] }), known.stored == stored { return known }
+        let fresh = XZ.info(xz)
+        set(xz, fresh)
+        return fresh
+    }
+
+    func set(_ xz: URL, _ info: XZ.Info?) {
+        lock.withLock { map[xz.path] = info; changes += 1 }
+    }
+
+    /// Writes the index (after at least `every` changes).
+    func saveNow(every: Int = 1) {
+        let data: Data? = lock.withLock {
+            guard changes >= every else { return nil }
+            changes = 0
+            return try? JSONEncoder().encode(map)
+        }
+        if let data { try? data.write(to: url, options: .atomic) }
     }
 }

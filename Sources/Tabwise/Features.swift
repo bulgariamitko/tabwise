@@ -369,7 +369,7 @@ struct SettingsView: View {
                         .disabled(backup.running || BackupManager.root == nil || !backupOn)
                 }
                 if let last = backup.lastBackup {
-                    Text("Last backup \(last.formatted(.relative(presentation: .named))) · \(ByteCountFormatter.string(fromByteCount: backup.lastBytes, countStyle: .file))")
+                    Text(BackupManager.summary(last: last, bytes: backup.lastBytes, stored: backup.lastStoredBytes))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 HStack {

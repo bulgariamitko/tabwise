@@ -33,7 +33,7 @@ in a sidebar with live status, and nothing is lost when you quit, restart, or mo
 **Never lose work**
 - Tabs and their order, names, pins, notes and colors are restored after quitting or restarting; background tabs start only when you open them, so launch is fast.
 - **Unsent prompts are saved**: text typed into Claude's input box but not sent yet survives a crash or restart.
-- Optional **iCloud Drive backup** (or any folder, e.g. Dropbox) of Tabwise's data and your conversations; a new Mac restores everything on first launch.
+- Optional **iCloud Drive backup** (or any folder, e.g. Dropbox) of Tabwise's data and your conversations, compressed to about a quarter of their size; a new Mac restores everything on first launch.
 
 **Terminal**
 - Drop files or images onto a session to attach them; <kbd>⌘V</kbd> pastes clipboard images into Claude.

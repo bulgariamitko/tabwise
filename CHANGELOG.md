@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.28
+
+- Backups take about a quarter of the space: conversations are stored compressed (.xz) in iCloud Drive or your backup folder. When a conversation grows, only the new part is compressed and added, and restoring on another Mac decompresses them by itself. Backups made by older versions are converted in the background the first time (a 5 GB backup became 1.3 GB). Update Tabwise on every Mac that backs up to the same place, or older versions will keep adding uncompressed copies
+
 ## 0.1.27
 
 - Voice mode works inside Tabwise: Tabwise never asked macOS for the microphone, so Claude Code's recordings hung with no popup and Tabwise wasn't listed in Privacy & Security → Microphone. Settings → Sessions → "Microphone for voice mode" asks for it, or opens Privacy & Security if you said no before
