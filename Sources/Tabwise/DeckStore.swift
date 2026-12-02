@@ -251,10 +251,11 @@ final class DeckStore: ObservableObject {
             recentlyClosed = closed
         }
         if restored.isEmpty {
-            // First launch: welcome screen (checks for Claude Code, offers import); later: import if any.
+            // First launch: the import list if you have Claude sessions to bring in, else the welcome screen
+            // (checks for Claude Code); later: import if any are running.
             if !UserDefaults.standard.bool(forKey: "welcomeShown") {
                 UserDefaults.standard.set(true, forKey: "welcomeShown")
-                showWelcome = true
+                if importCandidates().isEmpty && snapshotCandidates().isEmpty { showWelcome = true } else { showImport = true }
             } else if !importCandidates().isEmpty {
                 showImport = true
             }

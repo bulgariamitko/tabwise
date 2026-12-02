@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.30
+
+- The first time you open Tabwise, it shows the Claude sessions it can import straight away (the ones running in Terminal and from your last snapshot). The Import button is gone from the sidebar; import more any time from File → Import Sessions… (⇧⌘I), as the import window now says
+
 ## 0.1.29
 
 - The sidebar's New and Resume buttons are now one "Open Folder" button: pick a folder and it continues that folder's last conversation (ticked by default), or untick the box for a new one. Tabwise remembers your choice. Resuming by session ID is still in File → Resume Session… (⌘R)

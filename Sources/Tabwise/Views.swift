@@ -215,7 +215,6 @@ struct Sidebar: View {
             HStack(spacing: 12) {
                 Button { AppActions.newSession(store) } label: { Label("Open Folder", systemImage: "folder.badge.plus") }
                     .help("Pick a folder to continue its last conversation or start a new one (⌘T). Resume a session by ID: File → Resume Session… (⌘R)")
-                Button { store.showImport = true } label: { Label("Import", systemImage: "square.and.arrow.down") }
                 Spacer(minLength: 0)
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -949,6 +948,8 @@ struct ImportSheet: View {
             .frame(minHeight: 280)
 
             Toggle("Quit the originals and close their Terminal windows", isOn: $closeOriginals)
+            Label("To import more sessions later, use File → Import Sessions… (⇧⌘I).", systemImage: "info.circle")
+                .font(.callout).foregroundStyle(.secondary)
             if closeOriginals && running.contains(where: { picked.contains($0.sessionId) && $0.status == "busy" }) {
                 Label("Some selected sessions are working right now; quitting them interrupts the current turn.",
                       systemImage: "exclamationmark.triangle.fill")
