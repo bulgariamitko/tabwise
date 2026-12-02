@@ -213,8 +213,8 @@ struct Sidebar: View {
         }
         .safeAreaInset(edge: .bottom) {
             HStack(spacing: 12) {
-                Button { AppActions.newSession(store) } label: { Label("New", systemImage: "plus") }
-                Button { store.showResume = true } label: { Label("Resume", systemImage: "arrow.uturn.forward") }
+                Button { AppActions.newSession(store) } label: { Label("Open Folder", systemImage: "folder.badge.plus") }
+                    .help("Pick a folder to continue its last conversation or start a new one (⌘T). Resume a session by ID: File → Resume Session… (⌘R)")
                 Button { store.showImport = true } label: { Label("Import", systemImage: "square.and.arrow.down") }
                 Spacer(minLength: 0)
             }

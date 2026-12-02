@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.29
+
+- The sidebar's New and Resume buttons are now one "Open Folder" button: pick a folder and it continues that folder's last conversation (ticked by default), or untick the box for a new one. Tabwise remembers your choice. Resuming by session ID is still in File → Resume Session… (⌘R)
+
 ## 0.1.28
 
 - Backups take about a quarter of the space: conversations are stored compressed (.xz) in iCloud Drive or your backup folder. When a conversation grows, only the new part is compressed and added, and restoring on another Mac decompresses them by itself. Backups made by older versions are converted in the background the first time (a 5 GB backup became 1.3 GB). Update Tabwise on every Mac that backs up to the same place, or older versions will keep adding uncompressed copies

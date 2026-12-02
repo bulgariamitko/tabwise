@@ -46,6 +46,12 @@ enum AppActions {
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "newSessionAgent") }
     }
 
+    /// Whether the New Session panel's "continue" checkbox starts ticked: on until you untick it, then as you left it.
+    static var continueByDefault: Bool {
+        get { UserDefaults.standard.object(forKey: "newSessionContinue") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "newSessionContinue") }
+    }
+
     /// New session: pick a folder and the agent to run (Claude, Codex or Antigravity), optionally continuing the folder's
     /// last conversation (a checkbox in the panel).
     static func newSession(_ store: DeckStore, continueLast: Bool = false) {
@@ -53,7 +59,7 @@ enum AppActions {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
-        panel.message = "Choose a folder to start a session in"
+        panel.message = "Choose a folder: continue its last conversation, or untick the box to start a new one"
         panel.prompt = "Open"
         panel.directoryURL = URL(fileURLWithPath: lastFolder)
         let label = NSTextField(labelWithString: "Agent:")
@@ -62,7 +68,7 @@ enum AppActions {
         picker.selectItem(at: Agent.allCases.firstIndex(of: lastAgent) ?? 0)
         picker.sizeToFit()
         let checkbox = NSButton(checkboxWithTitle: "Continue the last conversation in this folder", target: nil, action: nil)
-        checkbox.state = continueLast ? .on : .off
+        checkbox.state = continueLast || continueByDefault ? .on : .off
         let row = NSStackView(views: [label, picker, checkbox])
         row.spacing = 10
         row.setCustomSpacing(24, after: picker)
@@ -76,6 +82,7 @@ enum AppActions {
         lastFolder = url.path
         let agent = Agent.allCases[max(0, picker.indexOfSelectedItem)]
         lastAgent = agent
+        if !continueLast { continueByDefault = checkbox.state == .on }
         store.newAgent(agent, in: url.path, continueLatest: checkbox.state == .on)
     }
 
