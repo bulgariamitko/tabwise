@@ -194,6 +194,34 @@ final class DropTerminalView: LocalProcessTerminalView {
         return nil
     }
 
+    /// Set by the owning tab: the Claude session ID, to find what was pasted in it.
+    var sessionIdForPastes: () -> String? = { nil }
+
+    /// The "[Pasted text #N +K lines]" or "[Image #N]" under a point in the view, if there is one.
+    func pastePlaceholder(at point: NSPoint) -> PasteViewer.Placeholder? {
+        guard let cell = cellSize else { return nil }
+        let t = getTerminal()
+        let row = Int((frame.height - point.y) / cell.height)
+        let col = Int(point.x / cell.width)
+        guard row >= 0, row < t.rows, let line = t.getLine(row: row) else { return nil }
+        let text = line.translateToString(trimRight: true)
+        let ns = text as NSString
+        let all = PasteViewer.pattern.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        for match in all {
+            let start = (ns.substring(to: match.range.location) as String).count
+            guard col >= start, col < start + match.range.length else { continue }
+            let lines = match.range(at: 3).location == NSNotFound ? nil : Int(ns.substring(with: match.range(at: 3)))
+            // The rest of the row (without the placeholders and the prompt mark) tells two "#1"s apart.
+            var context = text
+            for m in all.reversed() { context = (context as NSString).replacingCharacters(in: m.range, with: " ") }
+            context = context.trimmingCharacters(in: CharacterSet(charactersIn: " >❯│⎿").union(.whitespaces))
+            return PasteViewer.Placeholder(kind: ns.substring(with: match.range(at: 1)) == "Image" ? .image : .text,
+                                           number: Int(ns.substring(with: match.range(at: 2)))!, lines: lines,
+                                           label: ns.substring(with: match.range), context: context)
+        }
+        return nil
+    }
+
     private var clickStart: NSPoint?
     private var linkTracking: NSTrackingArea?
     private var pointing = false
@@ -205,14 +233,16 @@ final class DropTerminalView: LocalProcessTerminalView {
     }
 
     /// A plain click (not a drag or a double-click) on a session ID resumes that session in a tab, or switches
-    /// to its tab when it's already open.
+    /// to its tab when it's already open; on a pasted-text or image placeholder it shows what was pasted.
     override func mouseUp(with event: NSEvent) {
         super.mouseUp(with: event)
         let point = convert(event.locationInWindow, from: nil)
         defer { clickStart = nil }
-        guard let start = clickStart, hypot(point.x - start.x, point.y - start.y) < 4, !selectionActive,
-              let id = sessionId(at: point) else { return }
-        Self.openSession(id)
+        guard let start = clickStart, hypot(point.x - start.x, point.y - start.y) < 4, !selectionActive else { return }
+        if let id = sessionId(at: point) { Self.openSession(id); return }
+        if let p = pastePlaceholder(at: point) {
+            PasteViewer.show(p, sessionId: sessionIdForPastes(), recentPastes: recentPastes, recentImages: recentImages, over: window)
+        }
     }
 
     override func updateTrackingAreas() {
@@ -224,11 +254,12 @@ final class DropTerminalView: LocalProcessTerminalView {
         linkTracking = area
     }
 
-    /// The pointing hand over a session ID. SwiftTerm's own mouseMoved can't be overridden, so a separate
+    /// The pointing hand over a session ID or a paste placeholder. SwiftTerm's own mouseMoved can't be overridden, so a separate
     /// tracking area reports the pointer here.
     private lazy var hoverOwner = HoverOwner { [weak self] event, inside in
         guard let self else { return }
-        let over = inside && self.sessionId(at: self.convert(event.locationInWindow, from: nil)) != nil
+        let point = self.convert(event.locationInWindow, from: nil)
+        let over = inside && (self.sessionId(at: point) != nil || self.pastePlaceholder(at: point) != nil)
         if over { NSCursor.pointingHand.set() } else if self.pointing { NSCursor.iBeam.set() }
         self.pointing = over
     }

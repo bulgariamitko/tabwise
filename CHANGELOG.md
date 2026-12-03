@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.31
+
+- Click a "[Pasted text #1 +14 lines]" or "[Image #1]" in a session to see what you pasted, in its own window with a Copy button. It works for messages already sent (Claude Code keeps them) and for ones still in the input box
+
 ## 0.1.30
 
 - The first time you open Tabwise, it shows the Claude sessions it can import straight away (the ones running in Terminal and from your last snapshot). The Import button is gone from the sidebar; import more any time from File → Import Sessions… (⇧⌘I), as the import window now says

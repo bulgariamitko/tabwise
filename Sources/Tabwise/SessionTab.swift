@@ -169,6 +169,10 @@ final class SessionTab: ObservableObject, Identifiable {
             guard let self else { return false }
             return [.idle, .working, .waiting].contains(self.status) || (self.isAgent && self.status == .starting)
         }
+        terminal.sessionIdForPastes = { [weak self] in
+            guard let self, self.agent == .claude else { return nil }
+            return self.sessionId
+        }
         terminal.routeReturn = { [weak self] in
             guard let self else { return false }
             return Self.onReturn?(self) ?? false
