@@ -1,8 +1,9 @@
 # Tabwise
 
-**All your Claude Code sessions in one window.** Tabwise is a native macOS terminal built for people who run
-many [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) sessions at once: every session is a tab
-in a sidebar with live status, and nothing is lost when you quit, restart, or move to a new Mac.
+**All your coding-agent sessions in one window.** Tabwise is a native macOS terminal built for people who run
+many [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) sessions at once (and Codex and Antigravity
+next to them): every session is a tab in a sidebar with live status, and nothing is lost when you quit, restart, or
+move to a new Mac.
 
 **[Download the latest version](https://github.com/bulgariamitko/tabwise/releases/latest)** · macOS 14 or later · Apple Silicon and Intel
 
@@ -11,41 +12,52 @@ in a sidebar with live status, and nothing is lost when you quit, restart, or mo
 ## Features
 
 **Sessions**
-- Every Claude Code session is a tab: **working**, **waiting for you**, or **idle**, with notifications and a Dock badge when one finishes or needs input. <kbd>⌘J</kbd> jumps to the one that has waited longest.
-- Sorted by the session you last messaged, or **grouped by folder** in collapsible groups that still show what's working inside.
-- Pin, rename, color-label, add notes, archive, or **put a tab to sleep** to free its memory (it resumes where it was when you open it). Closing a pinned tab asks first and offers sleep instead; optionally, idle sessions go to sleep by themselves after a few hours (off by default).
-- **Import** the sessions you already have running in Terminal (offered the first time you open Tabwise, and any time from File → Import Sessions…), or **resume** any session by pasting `claude --resume <id>` (flags are kept).
-- **Split view**, <kbd>⌘K</kbd> quick switcher, menu bar icon with live counts.
+- Every session is a tab: **working**, **waiting for you**, or **idle**, with notifications and a Dock badge when one finishes or needs input. <kbd>⌘J</kbd> jumps to the one that has waited longest.
+- **Claude Code, Codex and Antigravity** side by side: pick the agent when you start a session, or right-click a tab → Start New Session With. Codex and Antigravity tabs get the MCP servers Claude Code has for their folder (Settings → Share Claude's MCP servers).
+- **Open Folder** (<kbd>⌘T</kbd>): pick a folder and Tabwise continues its last conversation, or untick the box to start a new one. Or right-click a folder in Finder → Quick Actions (or Services) → New / Continue Tabwise Session Here.
+- **Import** the sessions you already have running in Terminal (offered the first time you open Tabwise, and any time from File → Import Sessions… <kbd>⇧⌘I</kbd>), or **resume** any session by pasting `claude --resume <id>` (File → Resume Session… <kbd>⌘R</kbd>; flags are kept).
+- Sorted by the session you last used, **grouped by folder** in collapsible groups that still show what's working inside, or **dragged into your own order**. The ⚡ button shows only active sessions. Every folder gets its own color.
+- Pin, rename, color-label, add notes, archive, or **put a tab to sleep** to free its memory (it moves to a compact Asleep section and resumes where it was when you open it). Closing a pinned tab asks first and offers sleep instead; optionally, idle sessions go to sleep by themselves after a few hours (off by default).
+- **Split view**, <kbd>⌘K</kbd> quick switcher, menu bar icon with live counts, keyboard shortcuts for tab actions (shown in the right-click menu).
+
+**Messages**
 - **Queue messages while the agent works** (Claude Code, Codex, Antigravity): type a message and press <kbd>⌘↩</kbd>, and it waits for the current turn to finish instead of cutting in. Press it again for each new message to stack as many as you like; they go out one by one, each after the previous reply. Messages with pasted text or images stack too. Click "N queued" on the tab to edit, reorder or remove them before they're sent; hover it to see what the queue is waiting for.
 - **Schedule a message**: right-click a session → Schedule Message… to send it at a set time (it waits for a turn in progress, and wakes a sleeping session).
-- **Auto-allow what auto mode blocks** (Claude Code, on by default): when auto mode's safety check blocks a command, Claude goes ahead instead of asking "Auto mode blocked … Allow it?". It also answers Yes to Claude Code's "Dangerous rm operation" questions (a separate switch in Settings). Turn it off for every session in Settings → Sessions, or for one session from its tab's right-click menu; Auto-Allowed Commands… in that menu lists what was let through.
+- **See what you pasted**: click a `[Pasted text #1 +14 lines]` or `[Image #1]` in a session to open the full text or the picture in its own window, with a Copy button. Works for messages you sent long ago too.
+- **Saved prompts** (<kbd>⌃⌘1</kbd>…<kbd>⌃⌘9</kbd>) and sending one prompt to several sessions.
 
-**Model router** (off by default; Settings → Model Router)
-- Tabwise reads the message you send and **puts the job on the model that fits it**: a light model for questions and chores, your everyday model for normal work, the strongest one for design, hard bugs and big changes. It works the same way for Claude Code, Codex and Antigravity, and you choose the model and effort for each level.
-- It switches **only when that pays off**: at a conversation's first message, up when the work clearly gets harder, and down while the conversation is still short or after an hour's pause. A switch makes the agent re-read the whole conversation at full price, so changing models on every message would cost more, not less.
-- **Each session can have its own model and effort**: right-click it → Model or Effort to set them by hand for that session, and leave the others automatic. This works with the router off too. Or just write "use Fable" or "use a cheaper model" in a message.
+**Models and permissions**
+- **Model router** (off by default; Settings → Model Router): Tabwise reads the message you send and **puts the job on the model that fits it**: a light model for questions and chores, your everyday model for normal work, the strongest one for design, hard bugs and big changes. It works for Claude Code, Codex and Antigravity, and you choose the model and effort for each level. It switches **only when that pays off** (at a conversation's first message, up when the work clearly gets harder, down while the conversation is still short or after an hour's pause), because a switch makes the agent re-read the whole conversation at full price.
+- **Each session can have its own model and effort**: right-click it → Model or Effort to set them by hand, and leave the others automatic. This works with the router off too. Or just write "use Fable" or "use a cheaper model" in a message.
+- **Auto-allow what auto mode blocks** (Claude Code, on by default): when auto mode's safety check blocks a command, Claude goes ahead instead of asking "Auto mode blocked … Allow it?". Answering Yes to Claude Code's "Dangerous rm operation" questions is a separate switch, off by default. Turn auto-allow off for every session in Settings → Sessions, or for one session from its tab's right-click menu; Auto-Allowed Commands… in that menu lists what was let through.
+
+**Mods** (Settings → Mods; each can be switched off)
+- Claude Code plugins that ship with Tabwise and load into every session it starts.
+- **speak** reads Claude's replies aloud (`/speak stop` and `/speak on`).
+- **sudo-box**: Claude runs commands that need sudo itself. A macOS password box says what the command will do and shows it exactly; type your password and the output goes straight back to Claude. Nothing is stored.
 
 **History**
-- **All Sessions** lists every past conversation on your Mac with its title, folder and last message — with pins, search through everything you typed (plus optional full-text search of whole conversations, Latin and Cyrillic), and one-click resume.
-- **What's New** (Tabwise menu or Help) shows what each version changed.
+- **All Sessions** lists every past conversation on your Mac with its title, folder and last message, with pins, grouping by folder, search through everything you typed (plus optional full-text search of whole conversations, Latin and Cyrillic), and one-click resume.
 - **Click a session ID to resume it**: when a terminal shows a Claude Code, Codex or Antigravity session ID (say, in a `claude --resume <id>` line), click it to open that session in a tab, in its own folder, or to switch to its tab if it's already open.
+- **What's New** (Tabwise menu or Help) shows what each version changed.
 
 **Never lose work**
-- Tabs and their order, names, pins, notes and colors are restored after quitting or restarting; background tabs start only when you open them, so launch is fast.
-- **Unsent prompts are saved**: text typed into Claude's input box but not sent yet survives a crash or restart.
+- Tabs and their order, names, pins, notes and colors are restored after quitting or restarting. Sessions that were running start again; the rest start only when you open them, so launch is fast.
+- **Unsent prompts are saved**: text typed into the input box but not sent yet survives a crash or restart.
 - Optional **iCloud Drive backup** (or any folder, e.g. Dropbox) of Tabwise's data and your conversations, compressed to about a quarter of their size; a new Mac restores everything on first launch.
 
 **Terminal**
-- Drop files or images onto a session to attach them; <kbd>⌘V</kbd> pastes clipboard images into Claude.
-- Claude Code's voice mode works (hold Space to talk).
+- Links and file paths underline on hover and open with a plain click.
+- Drop files or images onto a session to attach them; <kbd>⌘V</kbd> pastes clipboard images into Claude. <kbd>⌘⌫</kbd> deletes the previous word.
+- Claude Code's voice mode works (hold Space to talk; Settings → Sessions asks macOS for the microphone).
 - Built-in [status line](https://github.com/bulgariamitko/claude-code-statusline): model, effort, rate limits, tokens, git and session time.
-- Git branch and uncommitted changes, memory use per session, keep-Mac-awake while sessions work, saved prompts (<kbd>⌃⌘1</kbd>…<kbd>⌃⌘9</kbd>) and sending one prompt to several sessions.
+- Git branch and uncommitted changes, memory use per session, and keep-Mac-awake while sessions work (a coffee-cup icon shows when it's on).
 
 ## Install
 
 1. Download `Tabwise-<version>.dmg` from [Releases](https://github.com/bulgariamitko/tabwise/releases/latest), open it and drag Tabwise to Applications.
 2. Install Claude Code if you haven't: `curl -fsSL https://claude.ai/install.sh | bash`
-3. Open Tabwise. It checks for Claude Code and offers to import the sessions you already have running.
+3. Open Tabwise. It checks for Claude Code and offers to import the sessions you already have running. Codex and Antigravity are optional.
 
 Tabwise updates itself (Tabwise → Check for Updates…).
 
@@ -63,7 +75,7 @@ cd tabwise
 
 ## Privacy
 
-Tabwise runs entirely on your Mac. It reads Claude Code's own files in `~/.claude` to show session status and history, never sends your data anywhere, and has no analytics. The only network requests it makes are update checks against this repository's releases, and — only if you turn it on — the backup to your own iCloud Drive or folder.
+Tabwise runs entirely on your Mac. It reads Claude Code's own files in `~/.claude` (and Codex's and Antigravity's, if you use them) to show session status and history, never sends your data anywhere, and has no analytics. The only network requests it makes are update checks against this repository's releases, and — only if you turn it on — the backup to your own iCloud Drive or folder.
 
 ## Credits
 
