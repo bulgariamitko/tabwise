@@ -2,7 +2,7 @@
 
 ## 0.1.31
 
-- Click a "[Pasted text #1 +14 lines]" or "[Image #1]" in a session to see what you pasted, in its own window with a Copy button. It works for messages already sent (Claude Code keeps them) and for ones still in the input box
+- Click a "[Pasted text #1 +14 lines]" or "[Image #1]" in a session to see what you pasted, in its own window with a Copy button. The pointer turns into a hand when you are over one, and a click a little off still counts. It works for messages already sent (Claude Code keeps them) and for ones still in the input box
 
 ## 0.1.30
 

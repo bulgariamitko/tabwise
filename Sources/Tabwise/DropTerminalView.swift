@@ -197,29 +197,41 @@ final class DropTerminalView: LocalProcessTerminalView {
     /// Set by the owning tab: the Claude session ID, to find what was pasted in it.
     var sessionIdForPastes: () -> String? = { nil }
 
-    /// The "[Pasted text #N +K lines]" or "[Image #N]" under a point in the view, if there is one.
+    /// The "[Pasted text #N +K lines]" or "[Image #N]" under a point in the view, if there is one. Forgiving, so it
+    /// doesn't take a pixel-exact click: two columns either side count, and so does the nearer row above or below.
     func pastePlaceholder(at point: NSPoint) -> PasteViewer.Placeholder? {
         guard let cell = cellSize else { return nil }
+        let y = (frame.height - point.y) / cell.height
+        let row = Int(y), col = Int(point.x / cell.width)
+        let neighbour = y - CGFloat(row) < 0.5 ? row - 1 : row + 1
+        return placeholder(row: row, col: col, slack: 2) ?? placeholder(row: neighbour, col: col, slack: 2)
+    }
+
+    private func placeholder(row: Int, col: Int, slack: Int) -> PasteViewer.Placeholder? {
         let t = getTerminal()
-        let row = Int((frame.height - point.y) / cell.height)
-        let col = Int(point.x / cell.width)
         guard row >= 0, row < t.rows, let line = t.getLine(row: row) else { return nil }
-        let text = line.translateToString(trimRight: true)
+        // Claude Code often skips over a gap instead of printing a space, which leaves an empty cell ("\0"):
+        // "[Image\0#2]". Read those as spaces (one for one, so columns still line up).
+        let text = line.translateToString(trimRight: true).replacingOccurrences(of: "\0", with: " ")
         let ns = text as NSString
         let all = PasteViewer.pattern.matches(in: text, range: NSRange(location: 0, length: ns.length))
-        for match in all {
-            let start = (ns.substring(to: match.range.location) as String).count
-            guard col >= start, col < start + match.range.length else { continue }
-            let lines = match.range(at: 3).location == NSNotFound ? nil : Int(ns.substring(with: match.range(at: 3)))
-            // The rest of the row (without the placeholders and the prompt mark) tells two "#1"s apart.
-            var context = text
-            for m in all.reversed() { context = (context as NSString).replacingCharacters(in: m.range, with: " ") }
-            context = context.trimmingCharacters(in: CharacterSet(charactersIn: " >❯│⎿").union(.whitespaces))
-            return PasteViewer.Placeholder(kind: ns.substring(with: match.range(at: 1)) == "Image" ? .image : .text,
-                                           number: Int(ns.substring(with: match.range(at: 2)))!, lines: lines,
-                                           label: ns.substring(with: match.range), context: context)
+        // Columns: one character per cell, so the column is the character count before the placeholder.
+        let spans = all.map { m -> (NSTextCheckingResult, Int, Int) in
+            let start = (ns.substring(to: m.range.location) as String).count
+            return (m, start, start + m.range.length)
         }
-        return nil
+        // The one the click is in, else the nearest within the slack.
+        func distance(_ s: (NSTextCheckingResult, Int, Int)) -> Int { col < s.1 ? s.1 - col : col >= s.2 ? col - s.2 + 1 : 0 }
+        guard let hit = spans.filter({ distance($0) <= slack }).min(by: { distance($0) < distance($1) }) else { return nil }
+        let match = hit.0
+        let lines = match.range(at: 3).location == NSNotFound ? nil : Int(ns.substring(with: match.range(at: 3)))
+        // The rest of the row (without the placeholders and the prompt mark) tells two "#1"s apart.
+        var context = text
+        for m in all.reversed() { context = (context as NSString).replacingCharacters(in: m.range, with: " ") }
+        context = context.trimmingCharacters(in: CharacterSet(charactersIn: " >❯│⎿").union(.whitespaces))
+        return PasteViewer.Placeholder(kind: ns.substring(with: match.range(at: 1)) == "Image" ? .image : .text,
+                                       number: Int(ns.substring(with: match.range(at: 2)))!, lines: lines,
+                                       label: ns.substring(with: match.range), context: context)
     }
 
     private var clickStart: NSPoint?
@@ -238,7 +250,17 @@ final class DropTerminalView: LocalProcessTerminalView {
         super.mouseUp(with: event)
         let point = convert(event.locationInWindow, from: nil)
         defer { clickStart = nil }
-        guard let start = clickStart, hypot(point.x - start.x, point.y - start.y) < 4, !selectionActive else { return }
+        guard let start = clickStart else { return }
+        let moved = hypot(point.x - start.x, point.y - start.y)
+        guard moved < 4, !selectionActive else {
+            // A hand that shifts a little while clicking still means a click on a placeholder (it isn't text
+            // you'd select a few pixels of); a real drag selects as usual.
+            if moved < 8, let p = pastePlaceholder(at: start) {
+                selectNone()
+                PasteViewer.show(p, sessionId: sessionIdForPastes(), recentPastes: recentPastes, recentImages: recentImages, over: window)
+            }
+            return
+        }
         if let id = sessionId(at: point) { Self.openSession(id); return }
         if let p = pastePlaceholder(at: point) {
             PasteViewer.show(p, sessionId: sessionIdForPastes(), recentPastes: recentPastes, recentImages: recentImages, over: window)
