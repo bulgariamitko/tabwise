@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.32
+
+- DeepSeek tabs: pick DeepSeek in New Session (or right-click → Start New Session With). Tabwise runs your `deepseek` command if you have one, else Experiential's exp-code on its DeepSeek model, shows when it's working, follows its conversation through /new and /resume, and continues it after a restart
+- When Claude Code stops on "You've hit your 5-hour limit", Tabwise types "continue" about a minute and a half after the limit resets, if nothing was sent since and the input box is empty. Turn it off in Settings → "Continue when the 5-hour limit resets"
+- Clicking a pasted-text placeholder no longer opens a paste from another session: pastes are matched by their line count and the session they were made in
+
 ## 0.1.31
 
 - Click a "[Pasted text #1 +14 lines]" or "[Image #1]" in a session to see what you pasted, in its own window with a Copy button. The pointer turns into a hand when you are over one, and a click a little off still counts. It works for messages already sent (Claude Code keeps them) and for ones still in the input box

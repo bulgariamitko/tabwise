@@ -761,8 +761,7 @@ final class DeckStore: ObservableObject {
         case 0:
             guard tab.status == .idle, tab.claudePid != nil, Date().timeIntervalSince(tab.startedAt) > 8, box == "",
                   // only into the message box, never into a startup question (update, trust, …)
-                  agent == .claude || AgentScreen.lines(tab.terminal.getTerminal()).suffix(6).joined().lowercased()
-                      .contains(agent == .codex ? "ask codex" : "? for shortcuts") else { return }
+                  agent == .claude || AgentScreen.atMessageBox(agent, tab.terminal.getTerminal()) else { return }
             tab.terminal.insert(msgs[0], submit: true)
             log("sent [\(msgs[0])]")
         case 1..<msgs.count:
@@ -895,6 +894,7 @@ final class DeckStore: ObservableObject {
                     tab.registryName = match.name
                     if match.cwd != tab.cwd { tab.cwd = match.cwd }
                     tab.status = Self.status(from: match.status)
+                    continueAfterLimitIfDue(tab)
                 } else if tab.status != .starting || Date().timeIntervalSince(tab.startedAt) > 20 {
                     tab.status = .shell
                 }
@@ -952,16 +952,14 @@ final class DeckStore: ObservableObject {
         if let prompts = ProcessInfo.processInfo.environment["TABWISE_TEST_AGENT_PROMPT"]?.components(separatedBy: "|"), // test hook
            tab.status == .idle, tab.draftRestoreTries < prompts.count, Date().timeIntervalSince(tab.lastDraftRestore) > 8,
            // only into the message box, never into a startup question (update, trust, …)
-           AgentScreen.lines(tab.terminal.getTerminal()).suffix(6).joined().lowercased()
-               .contains(agent == .codex ? "ask codex" : "? for shortcuts") {
+           AgentScreen.atMessageBox(agent, tab.terminal.getTerminal()) {
             tab.lastDraftRestore = Date()
             tab.terminal.insert(prompts[tab.draftRestoreTries], submit: true)
             tab.draftRestoreTries += 1
         }
         if let typed = ProcessInfo.processInfo.environment["TABWISE_TEST_AGENT_TYPE"], // test hook: type, don't send
            tab.status == .idle, tab.draftRestoreTries == 0, Date().timeIntervalSince(tab.startedAt) > 8,
-           AgentScreen.lines(tab.terminal.getTerminal()).suffix(6).joined().lowercased()
-               .contains(agent == .codex ? "ask codex" : "? for shortcuts") {
+           AgentScreen.atMessageBox(agent, tab.terminal.getTerminal()) {
             tab.draftRestoreTries = 1
             tab.terminal.insert(typed.replacingOccurrences(of: "\\n", with: "\n"), submit: false)
             testReturn(tab)
@@ -979,6 +977,15 @@ final class DeckStore: ObservableObject {
             let box = DraftReader.dump(t, all: true) + "\ncursor=\(cursor.x),\(cursor.y) rows=\(t.rows) cols=\(t.cols)\n=== parsed: [\(InputBox.read(agent, t) ?? "nil")]\n"
             try? box.write(to: url.deletingLastPathComponent().appendingPathComponent("agent-box-\(agent.rawValue).txt"),
                            atomically: true, encoding: .utf8)
+        }
+        // exp-code says which session it has open, so a DeepSeek tab follows /new and /resume exactly.
+        if agent == .deepseek, let pid, tick % 3 == 0,
+           let id = Bounded.run(timeout: 0.3, fallback: nil, { AgentSessions.expOpenSession(pid: pid) }),
+           id != tab.sessionId, !tabs.contains(where: { $0 !== tab && $0.sessionId == id }) {
+            tab.sessionId = id
+            tab.continueLatest = false
+            tab.conversationResetAt = nil
+            scheduleSave()
         }
         if tab.sessionId == nil, tick % 3 == 0 {
             let taken = Set(tabs.compactMap(\.sessionId))
@@ -1249,6 +1256,28 @@ final class DeckStore: ObservableObject {
         }
         if !box.isEmpty { return "something is typed in the input box; send or clear it" }
         return ""
+    }
+
+    // MARK: Usage limit
+
+    /// The session stopped on the 5-hour limit: a minute and a half after it resets (Claude Code's own
+    /// "continue automatically" goes first if it fires), type "continue", once, if nothing was sent since and
+    /// the input box is empty. Not for a limit hit more than 12 hours ago (an old tab opened again).
+    private func continueAfterLimitIfDue(_ tab: SessionTab) {
+        guard DeckSettings.continueAfterLimit, let reset = tab.transcript.limitResetAt,
+              let id = tab.transcript.limitId, tab.limitContinued != id else { return }
+        let since = Date().timeIntervalSince(reset)
+        guard since >= 90, since < 12 * 3600, tab.status == .idle, tab.pendingDraft == nil, !tab.archived,
+              let box = InputBox.read(.claude, tab.terminal.getTerminal()), box.isEmpty else { return }
+        tab.limitContinued = id
+        tab.terminal.send(txt: "continue")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak tab] in
+            guard let tab, tab.claudePid != nil,
+                  InputBox.read(.claude, tab.terminal.getTerminal())?.trimmingCharacters(in: .whitespaces) == "continue"
+            else { return }
+            tab.terminal.send(txt: "\r")
+            tab.lastActive = Date()
+        }
     }
 
     // MARK: Scheduled messages

@@ -143,7 +143,13 @@ enum Router {
         let s = setup(agent, tier: tier, model: model, effort: effort)
         var out: [String] = []
         if let model = s.model { out += [agent == .codex ? "-m" : "--model", model] }
-        if let effort = s.effort { out += agent == .codex ? ["-c", "model_reasoning_effort=\(effort)"] : ["--effort", effort] }
+        if let effort = s.effort {
+            switch agent {
+            case .codex: out += ["-c", "model_reasoning_effort=\(effort)"]
+            case .deepseek: out += ["--thinking", effort] // exp-code's levels: off, minimal, low, medium, high, xhigh, max
+            default: out += ["--effort", effort]
+            }
+        }
         return out
     }
 
@@ -164,6 +170,7 @@ enum Router {
         case .antigravity:
             refreshAntigravityModels()
             list = antigravityModels.map(\.slug)
+        case .deepseek: list = [Agent.deepseekModel]
         }
         for model in Tier.allCases.map({ choice(agent, $0).model }) + [also ?? ""] where !model.isEmpty && !list.contains(model) {
             list.append(model)
@@ -254,6 +261,8 @@ enum Router {
                 + (models.isEmpty ? "" : " Your account's models: \(models.joined(separator: ", ")).")
         case .antigravity:
             return "Leave Model empty to stay on Antigravity's own model and change only the effort. `agy models` in a shell tab lists the model names."
+        case .deepseek:
+            return "Leave Model empty to stay on the DeepSeek model your deepseek command starts with and change only the thinking level. `npx @experiential-labs/exp-code --list-models` in a shell tab lists the model names."
         }
     }
 

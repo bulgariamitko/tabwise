@@ -110,6 +110,8 @@ final class SessionTab: ObservableObject, Identifiable {
     @Published var registryName: String?
     @Published var terminalTitle: String?
     @Published var transcript = TranscriptInfo()
+    /// The usage-limit note "continue" was already typed in for.
+    var limitContinued: String?
     /// Finished or needs input while you were looking elsewhere.
     @Published var needsAttention = false
     /// When it started waiting for you (for ⌘J, oldest first).
@@ -274,7 +276,7 @@ final class SessionTab: ObservableObject, Identifiable {
                 MCPShare.syncAntigravity(servers)
             }
             if let prompt {
-                start += (agent == .codex ? " -- " : " --prompt-interactive ") + ResumeCommand.shellQuote(prompt)
+                start += (agent == .antigravity ? " --prompt-interactive " : " -- ") + ResumeCommand.shellQuote(prompt)
             }
             command = "\(start); \(command)"
         }
@@ -428,6 +430,11 @@ final class SessionTab: ObservableObject, Identifiable {
         var trimmed = raw.drop { !($0.isLetter || $0.isNumber) }
         // Codex: "<conversation> | <folder>" (just the folder before it has a name).
         if agent == .codex, let bar = trimmed.range(of: " | ", options: .backwards) { trimmed = trimmed[..<bar.lowerBound] }
+        // DeepSeek (exp-code): "exp-code - <session name> - <folder>", or "exp-code - <folder>".
+        if agent == .deepseek {
+            if trimmed.hasPrefix("exp-code - ") { trimmed = trimmed.dropFirst("exp-code - ".count) }
+            if trimmed.hasSuffix(" - " + folderName) { trimmed = trimmed.dropLast(" - ".count + folderName.count) }
+        }
         if trimmed == folderName { trimmed = "" }
         terminalTitle = trimmed.isEmpty ? nil : String(trimmed)
     }

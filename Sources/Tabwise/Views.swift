@@ -624,7 +624,7 @@ struct FolderGroupHeader: View {
     }
 }
 
-/// Marks a Codex or Antigravity tab (Claude tabs are the default and carry no badge).
+/// Marks a Codex, Antigravity or DeepSeek tab (Claude tabs are the default and carry no badge).
 struct AgentBadge: View {
     let agent: Agent
     var body: some View {
@@ -635,10 +635,25 @@ struct AgentBadge: View {
             .padding(.vertical, 0.5)
             .background(RoundedRectangle(cornerRadius: 3).fill(color.opacity(0.15)))
             .fixedSize()
-            .help(agent == .codex ? "OpenAI Codex" : "Google Antigravity")
+            .help(help)
     }
 
-    private var color: Color { agent == .codex ? .teal : .blue }
+    private var help: String {
+        switch agent {
+        case .codex: "OpenAI Codex"
+        case .antigravity: "Google Antigravity"
+        case .deepseek: "DeepSeek, in Experiential's exp-code"
+        case .claude: "Claude Code"
+        }
+    }
+
+    private var color: Color {
+        switch agent {
+        case .codex: .teal
+        case .deepseek: .indigo
+        default: .blue
+        }
+    }
 }
 
 struct TabMeta: View {

@@ -2,10 +2,11 @@ import Foundation
 import Darwin
 import SwiftTerm
 
-/// The coding agent a tab runs. Claude Code reports its own state (~/.claude/sessions); Codex and Antigravity don't,
-/// so Tabwise finds their process, reads their screen for working / needs-you, and their session files for resume.
+/// The coding agent a tab runs. Claude Code reports its own state (~/.claude/sessions); Codex, Antigravity and
+/// DeepSeek don't, so Tabwise finds their process, reads their screen for working / needs-you, and their session
+/// files for resume. DeepSeek runs in exp-code (Experiential's agent, built on pi), on a DeepSeek model.
 enum Agent: String, Codable, CaseIterable, Identifiable {
-    case claude, codex, antigravity
+    case claude, codex, antigravity, deepseek
     var id: String { rawValue }
 
     var name: String {
@@ -13,6 +14,7 @@ enum Agent: String, Codable, CaseIterable, Identifiable {
         case .claude: "Claude"
         case .codex: "Codex"
         case .antigravity: "Antigravity"
+        case .deepseek: "DeepSeek"
         }
     }
 
@@ -21,8 +23,17 @@ enum Agent: String, Codable, CaseIterable, Identifiable {
         case .claude: "claude"
         case .codex: "codex"
         case .antigravity: "agy"
+        case .deepseek: "deepseek"
         }
     }
+
+    /// DeepSeek's launcher: your own `deepseek` command or alias when the shell has one (it picks the model and
+    /// the Node.js exp-code needs), else exp-code itself on Experiential's DeepSeek model.
+    static let deepseekLauncher = "_tabwise_deepseek() { if command -v deepseek >/dev/null 2>&1; then deepseek \"$@\"; "
+        + "elif command -v exp-code >/dev/null 2>&1; then exp-code --model \(deepseekModel) \"$@\"; "
+        + "else npx --yes @experiential-labs/exp-code --model \(deepseekModel) \"$@\"; fi; }; _tabwise_deepseek"
+    static let deepseekModel = "experiential/deepseek-v4.1-flash-uncensored"
+
 
     /// Start command for a non-Claude agent: resume `sessionId` if it has a saved conversation, or the folder's
     /// latest one with `continueLatest`.
@@ -40,6 +51,9 @@ enum Agent: String, Codable, CaseIterable, Identifiable {
         case .antigravity:
             if let saved { return "agy --conversation \(q(saved))" }
             return continueLatest ? "agy --continue" : "agy"
+        case .deepseek:
+            if let saved { return "\(Self.deepseekLauncher) --session \(q(saved))" }
+            return continueLatest ? "\(Self.deepseekLauncher) --continue" : Self.deepseekLauncher
         }
     }
 }
@@ -85,7 +99,27 @@ enum AgentProcess {
         case .claude: return p.comm == "claude"
         case .codex: return p.comm == "codex"
         case .antigravity: return p.comm == "agy"
+        // exp-code runs on Node.js and names itself "exp-code" (process.title); `npx` / `npm exec` above it don't.
+        case .deepseek: return p.comm == "node" && argv0(p.pid) == "exp-code"
         }
+    }
+
+    /// The first word of a process's command line as it shows it now (Node.js rewrites it for process.title).
+    static func argv0(_ pid: pid_t) -> String? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 8 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > 8 else { return nil }
+        // argc, the executable's path, NUL padding, then argv[0].
+        var i = MemoryLayout<Int32>.size
+        while i < size, buffer[i] != 0 { i += 1 }
+        while i < size, buffer[i] == 0 { i += 1 }
+        var end = i
+        while end < size, buffer[end] != 0 { end += 1 }
+        guard end > i else { return nil }
+        let word = String(decoding: buffer[i..<end], as: UTF8.self).trimmingCharacters(in: .whitespaces)
+        return word.split(separator: " ").first.map(String.init)
     }
 }
 
@@ -102,6 +136,16 @@ enum AgentScreen {
         }
         while let last = screen.last, last.allSatisfy(\.isWhitespace) { screen.removeLast() }
         return screen
+    }
+
+    /// Whether the agent's own message box is what's on screen (not a startup menu or a question), from its
+    /// placeholder; DeepSeek's box has none, so from the box itself with the cursor in it.
+    static func atMessageBox(_ agent: Agent, _ t: Terminal) -> Bool {
+        switch agent {
+        case .deepseek: return InputBox.read(agent, t) != nil
+        case .codex: return lines(t).suffix(6).joined().lowercased().contains("ask codex")
+        case .claude, .antigravity: return lines(t).suffix(6).joined().lowercased().contains("? for shortcuts")
+        }
     }
 
     static func status(_ agent: Agent, terminal t: Terminal, title: String?) -> TabStatus {
@@ -127,6 +171,17 @@ enum AgentScreen {
             if asks.contains(where: bottom.contains) { return .waiting }
             // "⡿  Generating..." / "Running command..." above the box, "esc to cancel" below it while it works.
             return bottom.contains("esc to cancel") ? .working : .idle
+        case .deepseek:
+            // ask_user's choice list, and exp-code's own questions (a session open elsewhere, login).
+            let asks = ["↑↓ navigate", "enter to select", "enter select", "continue in a copy", "type your answer",
+                        "log in to experiential"]
+            if asks.contains(where: bottom.contains) { return .waiting }
+            // A spinner in the box's top border while it works ("── ⠇ Working ───"), or compacts or retries
+            // ("… (escape to cancel)").
+            let spinning = lines(t).suffix(18).contains { line in
+                line.contains("──") && line.unicodeScalars.contains { (0x2800...0x28FF).contains($0.value) }
+            }
+            return spinning || bottom.contains("to interrupt") || bottom.contains("escape to cancel") ? .working : .idle
         }
     }
 }
@@ -137,11 +192,14 @@ enum AgentSessions {
     static let codexSessions = home.appendingPathComponent(".codex/sessions")
     static let codexIndex = home.appendingPathComponent(".codex/session_index.jsonl")
     static let agyData = home.appendingPathComponent(".gemini/antigravity-cli")
+    static let expHome = ProcessInfo.processInfo.environment["EXP_CODE_HOME"].map { URL(fileURLWithPath: $0) }
+        ?? home.appendingPathComponent(".exp-code")
+    static let expSessions = expHome.appendingPathComponent("agent/sessions")
 
     static func exists(_ agent: Agent, sessionId: String, cwd: String) -> Bool {
         switch agent {
         case .claude: return Registry.transcriptExists(sessionId)
-        case .codex, .antigravity: return file(agent, sessionId: sessionId, cwd: cwd) != nil
+        case .codex, .antigravity, .deepseek: return file(agent, sessionId: sessionId, cwd: cwd) != nil
         }
     }
 
@@ -149,6 +207,7 @@ enum AgentSessions {
     static func locate(_ id: String) -> (Agent, cwd: String)? {
         if let url = file(.codex, sessionId: id, cwd: ""), let meta = codexMeta(url) { return (.codex, meta.cwd) }
         if file(.antigravity, sessionId: id, cwd: "") != nil, let cwd = agyFolder(id) { return (.antigravity, cwd) }
+        if let url = file(.deepseek, sessionId: id, cwd: ""), let meta = expMeta(url) { return (.deepseek, meta.cwd) }
         return nil
     }
 
@@ -169,6 +228,12 @@ enum AgentSessions {
                   let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
                   mtime >= since else { return nil }
             candidates = [(id, nil, mtime)]
+        case .deepseek:
+            // <time>_<id>.jsonl in a folder per working folder; the first line names the id and folder.
+            candidates = recentFiles(in: expFolders(), ext: "jsonl", since: since).compactMap { url, mtime in
+                guard let meta = expMeta(url) else { return nil }
+                return (meta.id, meta.cwd, mtime)
+            }
         }
         let folder = canonical(cwd)
         return candidates
@@ -191,6 +256,14 @@ enum AgentSessions {
         case .antigravity:
             let url = agyTranscript(sessionId)
             return fm.fileExists(atPath: url.path) ? url : nil
+        case .deepseek:
+            let own = cwd.isEmpty ? [] : [expSessions.appendingPathComponent(expFolderName(cwd))]
+            for dir in own + expFolders() {
+                if let name = (try? fm.contentsOfDirectory(atPath: dir.path))?.first(where: { $0.hasSuffix("_\(sessionId).jsonl") }) {
+                    return dir.appendingPathComponent(name)
+                }
+            }
+            return nil
         }
     }
 
@@ -269,6 +342,50 @@ enum AgentSessions {
                 info.contextTokens = ["input_tokens", "cache_read_tokens"].reduce(0) { $0 + ((obj[$1] as? NSNumber)?.intValue ?? 0) }
                 info.lastReplyAt = (obj["created_at"] as? String).flatMap(TranscriptReader.parseDate)
                 break
+            }
+        case .deepseek:
+            // pi's session format: {"type":"message","message":{"role":"user"|"assistant","content":[…]}}, plus
+            // "session_info" lines with the name you gave it (/name), model changes and compactions.
+            func text(_ content: Any?) -> String {
+                if let s = content as? String { return s }
+                return (content as? [[String: Any]] ?? []).filter { $0["type"] as? String == "text" }
+                    .compactMap { $0["text"] as? String }.joined(separator: " ")
+            }
+            func messages(_ lines: [Substring]) -> [(user: Bool, text: String, at: Date?)] {
+                lines.compactMap { line in
+                    guard line.contains("\"message\""),
+                          let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                          obj["type"] as? String == "message", let msg = obj["message"] as? [String: Any],
+                          let role = msg["role"] as? String, role == "user" || role == "assistant",
+                          let typed = PromptFilter.typedText(text(msg["content"])) else { return nil }
+                    return (role == "user", typed, (obj["timestamp"] as? String).flatMap(TranscriptReader.parseDate))
+                }
+            }
+            let head = lines(url, head: 256 * 1024)
+            let firstPrompt = messages(head).first { $0.user }?.text
+            let tail = lines(url, tail: 1024 * 1024)
+            let recent = messages(tail)
+            if let last = recent.last { info.preview = last.text; info.previewIsUser = last.user }
+            info.lastUserAt = recent.last { $0.user }?.at
+            var name: String?
+            for line in tail.reversed() where line.contains("\"session_info\"") {
+                if let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                   obj["type"] as? String == "session_info", let n = obj["name"] as? String, !n.isEmpty { name = n; break }
+            }
+            info.title = name ?? firstPrompt
+            // Each reply notes its model and what the request held (usage.input + cacheRead).
+            for line in tail.reversed() where line.contains("\"assistant\"") && line.contains("\"usage\"") {
+                guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                      let msg = obj["message"] as? [String: Any], msg["role"] as? String == "assistant",
+                      let usage = msg["usage"] as? [String: Any] else { continue }
+                info.model = msg["model"] as? String
+                info.contextTokens = ["input", "cacheRead", "cacheWrite"].reduce(0) { $0 + ((usage[$1] as? NSNumber)?.intValue ?? 0) }
+                info.lastReplyAt = (obj["timestamp"] as? String).flatMap(TranscriptReader.parseDate)
+                break
+            }
+            for line in tail.reversed() where line.contains("\"thinking_level_change\"") {
+                if let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                   let level = obj["thinkingLevel"] as? String { info.effort = level; break }
             }
         }
         return info
@@ -353,6 +470,43 @@ enum AgentSessions {
             if let s = summary[key] as? String, let text = PromptFilter.typedText(s) { return text }
         }
         return nil
+    }
+
+    // MARK: DeepSeek (exp-code)
+
+    /// exp-code's folder for a working folder's sessions: "--Users-me-project--".
+    private static func expFolderName(_ cwd: String) -> String {
+        let trimmed = cwd.hasPrefix("/") ? String(cwd.dropFirst()) : cwd
+        return "--" + trimmed.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-") + "--"
+    }
+
+    private static func expFolders() -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: expSessions, includingPropertiesForKeys: nil)) ?? [])
+    }
+
+    /// The session a running exp-code has open: each claims its file in agent/session-locks/ with its pid, and moves
+    /// the claim when you switch (/new, /resume, /fork).
+    static func expOpenSession(pid: pid_t) -> String? {
+        let dir = expHome.appendingPathComponent("agent/session-locks")
+        for url in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        where url.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: url),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  (obj["pid"] as? NSNumber)?.int32Value == pid, let file = obj["sessionFile"] as? String else { continue }
+            let name = ((file as NSString).lastPathComponent as NSString).deletingPathExtension
+            guard let underscore = name.lastIndex(of: "_") else { return nil }
+            let id = String(name[name.index(after: underscore)...])
+            return id.isEmpty ? nil : id
+        }
+        return nil
+    }
+
+    /// The session's id and folder, from its first line ({"type":"session","id":…,"cwd":…}).
+    private static func expMeta(_ url: URL) -> (id: String, cwd: String)? {
+        guard let line = lines(url, head: 16 * 1024).first,
+              let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+              obj["type"] as? String == "session", let id = obj["id"] as? String, let cwd = obj["cwd"] as? String else { return nil }
+        return (id, cwd)
     }
 
     // MARK: Helpers

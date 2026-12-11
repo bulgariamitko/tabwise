@@ -121,6 +121,35 @@ enum DraftReader {
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// DeepSeek (exp-code, built on pi): a rule line, the text at the left edge with no prompt sign, another rule
+    /// line, with the cursor inside. While it works the top rule carries "⠋ Working (escape to interrupt)".
+    static func readPi(_ terminal: Terminal) -> String? {
+        let screen = rows(terminal)
+        guard let box = piBox(screen, cursorRow: terminal.getCursorLocation().y) else { return nil }
+        var out = ""
+        for i in box {
+            let (chars, faint) = screen[i]
+            var line = ""
+            for j in 0..<chars.count where !faint[j] { line.append(chars[j]) }
+            line = line.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+            if i == box.lowerBound { out = line; continue }
+            let previous = out.split(separator: "\n", omittingEmptySubsequences: false).last.map(String.init) ?? ""
+            let word = line.split(separator: " ").first.map(String.init) ?? ""
+            let wrapped = previous.count + 1 + word.count > terminal.cols - 2
+            out += (wrapped ? " " : "\n") + line
+        }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func piBox(_ screen: [(text: [Character], faint: [Bool])], cursorRow: Int) -> ClosedRange<Int>? {
+        guard let (top, bottom) = inputBox(screen), (top + 1..<bottom).contains(cursorRow) else { return nil }
+        return (top + 1)...(bottom - 1)
+    }
+
+    static func piLineCount(_ terminal: Terminal) -> Int? {
+        piBox(rows(terminal), cursorRow: terminal.getCursorLocation().y)?.count
+    }
+
     private static func codexBox(_ screen: [(text: [Character], faint: [Bool])], cursorRow: Int) -> ClosedRange<Int>? {
         let isBlank: (Int) -> Bool = { screen[$0].text.allSatisfy { $0 == " " } }
         guard let top = screen.indices.last(where: { i in
@@ -156,13 +185,19 @@ enum InputBox {
         // Antigravity frames its box the way Claude does: a line, "> text", a line.
         case .claude, .antigravity: return DraftReader.read(terminal)
         case .codex: return DraftReader.readCodex(terminal)
+        case .deepseek: return DraftReader.readPi(terminal)
         }
     }
 
     /// Whether the box surely shows all of the message. One that fills much of the screen may be showing only
     /// part of a longer text.
     static func showsAll(_ agent: Agent, _ terminal: Terminal) -> Bool {
-        let lines = agent == .codex ? DraftReader.codexLineCount(terminal) : DraftReader.lineCount(terminal)
+        let lines: Int?
+        switch agent {
+        case .codex: lines = DraftReader.codexLineCount(terminal)
+        case .deepseek: lines = DraftReader.piLineCount(terminal)
+        case .claude, .antigravity: lines = DraftReader.lineCount(terminal)
+        }
         return lines.map { $0 <= max(3, terminal.rows / 2) } ?? false
     }
 

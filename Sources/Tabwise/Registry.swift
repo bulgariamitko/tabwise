@@ -244,6 +244,10 @@ struct TranscriptInfo: Equatable {
     var effort: String?
     var contextTokens: Int?
     var lastReplyAt: Date?
+    /// The conversation stopped on the 5-hour usage limit and nothing was sent since: when the limit resets,
+    /// and the error message's id (so it's continued once).
+    var limitResetAt: Date?
+    var limitId: String?
 }
 
 final class TranscriptReader {
@@ -270,6 +274,8 @@ final class TranscriptReader {
             info.model = reply.model; info.effort = reply.effort
             info.contextTokens = reply.tokens; info.lastReplyAt = reply.at
         }
+        let limit = Self.pendingLimit(lines: tailLines)
+        info.limitResetAt = limit?.resetsAt; info.limitId = limit?.id
         if let p = tail.preview { info.preview = p; info.previewIsUser = tail.previewIsUser }
         if let t = tail.title { info.title = t }
         if let d = tail.lastUserAt { info.lastUserAt = d }
@@ -359,6 +365,22 @@ final class TranscriptReader {
         }
         if info.title == nil { info.title = aiTitle }
         return info
+    }
+
+    /// If the conversation's last message is Claude Code's "You've hit your 5-hour limit" note: when it resets.
+    private static func pendingLimit(lines: [Substring]) -> (resetsAt: Date, id: String)? {
+        for line in lines.reversed() where line.contains("\"type\":\"assistant\"") || line.contains("\"type\":\"user\"") {
+            guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  let type = obj["type"] as? String, type == "assistant" || type == "user",
+                  obj["isSidechain"] as? Bool != true, obj["isMeta"] as? Bool != true else { continue }
+            guard type == "assistant", obj["apiError"] as? String == "usage_limit_reached" else { return nil }
+            let info = obj["quotaLimits"] as? [String: Any]
+                ?? (obj["apiErrorParams"] as? [String: Any])?["rate_limit_info"] as? [String: Any] ?? [:]
+            guard info["rateLimitType"] as? String == "five_hour",
+                  let resets = (info["resetsAt"] as? NSNumber)?.doubleValue else { return nil }
+            return (Date(timeIntervalSince1970: resets), obj["uuid"] as? String ?? "\(resets)")
+        }
+        return nil
     }
 
     /// The model, effort and conversation size of Claude's most recent reply (subagents' replies aside).

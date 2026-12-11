@@ -37,10 +37,10 @@ enum PasteViewer {
     static func lookup(_ p: Placeholder, sessionId: String?, recentPastes: [String], recentImages: [String]) -> Found? {
         switch p.kind {
         case .text:
-            if let sessionId, let t = sentText(p, sessionId: sessionId) { return .text(t) }
+            let mine = p.lines.map { lines in recentPastes.filter { $0.filter { $0 == "\n" }.count == lines } } ?? []
+            if let sessionId, let t = sentText(p, sessionId: sessionId, pastedHere: mine) { return .text(t) }
             // Not sent yet (or from a session Claude didn't record): what Tabwise saw pasted, matched by line count.
-            if let lines = p.lines, let t = recentPastes.last(where: { $0.filter { $0 == "\n" }.count == lines }) { return .text(t) }
-            return nil
+            return mine.last.map { .text($0) }
         case .image:
             if let sessionId, let d = sentImage(p, sessionId: sessionId) { return .image(d) }
             if let f = recentImages.last(where: { FileManager.default.fileExists(atPath: $0) }) { return .imageFile(f) }
@@ -55,12 +55,21 @@ enum PasteViewer {
         s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
-    /// Of several candidates (oldest first), the one whose message holds the rest of the clicked row, then one
-    /// with the right line count, then the newest.
-    private static func pick<T>(_ candidates: [(message: String, value: T, lines: Int?)], _ p: Placeholder) -> T? {
-        let ctx = squeeze(p.context)
-        if ctx.count >= 4, let c = candidates.last(where: { squeeze($0.message).contains(ctx) }) { return c.value }
-        if let lines = p.lines, let c = candidates.last(where: { $0.lines == lines }) { return c.value }
+    /// The rest of the clicked row, squeezed, if it says enough to pick a message by ("----" alone doesn't).
+    static func telling(_ context: String) -> String? {
+        let ctx = squeeze(context)
+        return ctx.filter { $0.isLetter || $0.isNumber }.count >= 6 ? ctx : nil
+    }
+
+    /// Of several candidates (oldest first), the one whose message holds the rest of the clicked row, else the newest.
+    /// Claude numbers pastes afresh each time a session is opened again, so one session can hold several
+    /// different "#2"s: a candidate with another line count is never the one, and `preferred` (the pastes made
+    /// in this tab) wins over an older same-numbered one when the row itself doesn't tell them apart.
+    private static func pick<T>(_ all: [(message: String, value: T, lines: Int?)], _ p: Placeholder,
+                                preferred: (T) -> Bool = { _ in false }) -> T? {
+        let candidates = p.lines.map { lines in all.filter { $0.lines == lines } } ?? all
+        if let ctx = telling(p.context), let c = candidates.last(where: { squeeze($0.message).contains(ctx) }) { return c.value }
+        if let c = candidates.last(where: { preferred($0.value) }) { return c.value }
         return candidates.last?.value
     }
 
@@ -81,7 +90,8 @@ enum PasteViewer {
         return out
     }
 
-    private static func sentText(_ p: Placeholder, sessionId: String) -> String? {
+    /// `pastedHere`: what Tabwise saw pasted into this tab with the placeholder's line count, oldest first.
+    private static func sentText(_ p: Placeholder, sessionId: String, pastedHere: [String]) -> String? {
         let url = Registry.claudeDir.appendingPathComponent("history.jsonl")
         let key = String(p.number)
         var candidates: [(message: String, value: String, lines: Int?)] = []
@@ -98,7 +108,15 @@ enum PasteViewer {
             let normalized = content.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
             candidates.append((obj["display"] as? String ?? "", normalized, normalized.filter { $0 == "\n" }.count))
         }
-        return pick(candidates, p)
+        let here = Set(pastedHere.map(squeeze))
+        let sent = pick(candidates, p, preferred: { here.contains(squeeze($0)) })
+        // A paste made in this tab that none of the sent ones is: still in the input box, so it's that one,
+        // unless the row says it's an older sent message.
+        if let newest = pastedHere.last, !candidates.contains(where: { squeeze($0.value) == squeeze(newest) }),
+           !(telling(p.context).map { ctx in candidates.contains { squeeze($0.message).contains(ctx) } } ?? false) {
+            return newest
+        }
+        return sent
     }
 
     private static func sentImage(_ p: Placeholder, sessionId: String) -> Data? {

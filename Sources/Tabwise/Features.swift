@@ -19,6 +19,13 @@ enum DeckSettings {
 
     static var defaultArgs: [String] { ResumeCommand.parse(defaultCommand).args }
 
+    /// When a Claude session stopped on the 5-hour usage limit, type "continue" into it once the limit resets;
+    /// on by default.
+    static var continueAfterLimit: Bool {
+        get { UserDefaults.standard.object(forKey: "continueAfterLimit") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "continueAfterLimit") }
+    }
+
     /// Built-in status line (bundled script) for sessions started in the app; on by default.
     static var builtInStatusLine: Bool {
         get { UserDefaults.standard.object(forKey: "builtInStatusLine") as? Bool ?? true }
@@ -146,6 +153,7 @@ struct SettingsView: View {
     @State private var archiveDays = DeckSettings.autoArchiveDays
     @State private var sleepHours = DeckSettings.autoSleepHours
     @State private var statusLine = DeckSettings.builtInStatusLine
+    @State private var continueAfterLimit = DeckSettings.continueAfterLimit
     @State private var autoAllow = DeckSettings.autoAllow
     @State private var autoAllowRemovals = DeckSettings.autoAllowRemovals
     @State private var shareMCP = MCPShare.enabled
@@ -323,6 +331,10 @@ struct SettingsView: View {
                 Text("Claude Code asks before an rm it can't check (\"Dangerous rm operation on …\", \"can't be sure it read this command…\"). On: auto-allow answers Yes to those too. Off: you're asked, while the rest of auto-allow goes on.")
                     .font(.caption).foregroundStyle(.secondary)
                     .padding(.leading, 18)
+                Toggle("Continue when the 5-hour limit resets", isOn: $continueAfterLimit)
+                    .onChange(of: continueAfterLimit) { _, v in DeckSettings.continueAfterLimit = v }
+                Text("A session that stopped on \"You've hit your 5-hour limit\" gets \"continue\" typed in about a minute after the limit resets, so it picks up where it left off. Only if nothing else was sent since and its input box is empty.")
+                    .font(.caption).foregroundStyle(.secondary)
                 MicrophoneRow()
                 Toggle("Built-in status line", isOn: $statusLine)
                     .onChange(of: statusLine) { _, v in DeckSettings.builtInStatusLine = v }
