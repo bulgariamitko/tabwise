@@ -137,6 +137,7 @@ final class SessionTab: ObservableObject, Identifiable {
     @Published var scheduled: [ScheduledMessage] = []
     /// When the last queued message went out; the next one waits until Claude has worked on it.
     var queueSentAt: Date?
+    var awaitingTurn: Bool { queueSentAt.map { Date().timeIntervalSince($0) < 20 } ?? false }
     /// The queue is open for editing: hold it until the window closes.
     var queueEditing = false
     /// A draft saved last time, waiting to be typed back once Claude is ready.
@@ -174,6 +175,11 @@ final class SessionTab: ObservableObject, Identifiable {
         terminal.sessionIdForPastes = { [weak self] in
             guard let self, self.agent == .claude else { return nil }
             return self.sessionId
+        }
+        terminal.queueReturn = { [weak self] in
+            guard let self, self.isAgent, let store = DeckStore.current else { return false }
+            store.toggleSendWhenDone(self)
+            return true
         }
         terminal.routeReturn = { [weak self] in
             guard let self else { return false }
@@ -229,6 +235,7 @@ final class SessionTab: ObservableObject, Identifiable {
     var groupKey: String { group ?? folderName }
 
     func start() {
+        startGeneration += 1
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
         var command = "exec \(shell) -l"
         var extraEnv: [String: String] = [:]
@@ -320,15 +327,17 @@ final class SessionTab: ObservableObject, Identifiable {
         } else {
             stashDraft()
         }
+        let old = shellPid
         terminate()
         terminal.getTerminal().resetToInitialState()
-        start()
+        startWhenReleased(oldShell: old)
     }
 
     /// Stops the session to free memory; the tab stays and resumes where it was when opened again.
     func sleep() {
         guard status != .notStarted, !archived else { return }
         stashDraft() // typed-but-unsent text comes back on wake
+        startGeneration += 1
         status = .notStarted
         terminate()
         claudePid = nil
@@ -344,17 +353,39 @@ final class SessionTab: ObservableObject, Identifiable {
 
     func restart() {
         stashDraft()
+        let old = shellPid
         terminate()
         terminal.getTerminal().resetToInitialState()
-        start()
+        startWhenReleased(oldShell: old)
+    }
+
+    /// Codex locks a conversation while a process has it open, and a stopped Codex can take a moment to let go:
+    /// starting `codex resume` right away met "This conversation is open in another app". So for Codex, wait
+    /// (up to 10 s) for the old shell to exit and the thread's writer lock to be gone, then start.
+    private var startGeneration = 0
+    func startWhenReleased(oldShell: pid_t) {
+        startGeneration += 1
+        guard agent == .codex, let sessionId else { start(); return }
+        let lock = AgentSessions.home.appendingPathComponent(".codex/thread-writer-locks/\(sessionId).lock").path
+        let generation = startGeneration
+        let deadline = Date().addingTimeInterval(10)
+        status = .starting
+        func attempt() {
+            guard generation == startGeneration, !archived else { return } // restarted, slept or closed meanwhile
+            let shellGone = oldShell <= 0 || kill(oldShell, 0) != 0
+            if (shellGone && !FileManager.default.fileExists(atPath: lock)) || Date() > deadline { start(); return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { attempt() }
+        }
+        attempt()
     }
 
     /// Before Claude is stopped: keep what's typed in its input box, to type it back when the session starts again.
     func stashDraft() {
         guard pendingDraft == nil else { return } // an earlier draft hasn't been typed back yet; keep that one
         // Read the box right now: the periodic scan may be a couple of seconds behind your typing.
-        if isClaude, claudePid != nil, status == .idle || status == .working, let text = DraftReader.read(terminal.getTerminal()) {
-            draft = text.isEmpty ? nil : text
+        if let agent, claudePid != nil, status == .idle || status == .working, terminal.atBottom,
+           let text = InputBox.read(agent, terminal.getTerminal()) {
+            draft = text.isEmpty ? nil : terminal.expandPastes(text) ?? text
         }
         pendingDraft = draft
         draftRestoreTries = 0

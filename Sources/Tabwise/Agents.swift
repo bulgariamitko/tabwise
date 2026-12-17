@@ -155,12 +155,13 @@ enum AgentScreen {
         case .claude:
             return .idle
         case .codex:
-            if bottom.contains("would you like to") || bottom.contains("yes, proceed") || bottom.contains("to navigate questions") {
+            if bottom.contains("yes, proceed") || bottom.contains("to navigate questions")
+                || (bottom.contains("would you like to") && InputBox.read(agent, t) == nil) {
                 return .waiting
             }
             // Codex puts a braille spinner in the window title while it works ("⠸ | folder").
             if let first = title?.unicodeScalars.first, (0x2800...0x28FF).contains(first.value) { return .working }
-            return bottom.contains("esc to interrupt") ? .working : .idle
+            return bottom.contains("esc to interrupt") || bottom.contains("tab to queue message") ? .working : .idle
         case .antigravity:
             // Its questions: "Requesting permission for: … Run this command?", "Accept this file edit?",
             // "Allow access to this file?" and the like, and the sign-in / trust-this-folder screens.

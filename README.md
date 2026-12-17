@@ -21,7 +21,7 @@ move to a new Mac.
 - **Split view**, <kbd>⌘K</kbd> quick switcher, menu bar icon with live counts, keyboard shortcuts for tab actions (shown in the right-click menu).
 
 **Messages**
-- **Queue messages while the agent works** (Claude Code, Codex, Antigravity): type a message and press <kbd>⌘↩</kbd>, and it waits for the current turn to finish instead of cutting in. Press it again for each new message to stack as many as you like; they go out one by one, each after the previous reply. Messages with pasted text or images stack too. Click "N queued" on the tab to edit, reorder or remove them before they're sent; hover it to see what the queue is waiting for.
+- **Queue messages while the agent works** (Claude Code, Codex, Antigravity, DeepSeek): type a message and press <kbd>⌘↩</kbd>, and it waits for the current turn to finish instead of cutting in. Press it again for each new message to stack as many as you like; they go out one by one, each after the previous reply. Tabwise restores unsent drafts across restarts. When it cannot reconstruct a paste or image, the message waits in the input box. Click "N queued" on the tab to edit, reorder or remove them before they're sent; hover it to see what the queue is waiting for.
 - **Schedule a message**: right-click a session → Schedule Message… to send it at a set time (it waits for a turn in progress, and wakes a sleeping session).
 - **See what you pasted**: click a `[Pasted text #1 +14 lines]` or `[Image #1]` in a session to open the full text or the picture in its own window, with a Copy button. Works for messages you sent long ago too.
 - **Saved prompts** (<kbd>⌃⌘1</kbd>…<kbd>⌃⌘9</kbd>) and sending one prompt to several sessions.

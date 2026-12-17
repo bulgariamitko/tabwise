@@ -1065,11 +1065,12 @@ final class DeckStore: ObservableObject {
     private static let debugDrafts = ProcessInfo.processInfo.environment["TABWISE_DEBUG_DRAFTS"] != nil
     private static var testTyped = false
 
-    /// Save what's typed in each Claude input box; after a restart, type the saved draft back in.
+    /// Save what's typed in each agent input box; after a restart, type the saved draft back in.
     private func scanDrafts() {
-        for tab in liveTabs where tab.isClaude && tab.claudePid != nil && (tab.status == .idle || tab.status == .working) {
+        for tab in liveTabs where tab.claudePid != nil && (tab.status == .idle || tab.status == .working) {
+            guard let agent = tab.agent, tab.terminal.atBottom else { continue }
             let t = tab.terminal.getTerminal()
-            guard let text = DraftReader.read(t) else { continue }
+            guard let text = InputBox.read(agent, t) else { continue }
             if Self.debugDrafts {
                 let dump = DraftReader.dump(t) + "\n=== parsed: [\(text)]\n"
                 try? dump.write(to: Self.stateURL.deletingLastPathComponent().appendingPathComponent("draft-debug.txt"),
@@ -1091,12 +1092,12 @@ final class DeckStore: ObservableObject {
                     if Date().timeIntervalSince(tab.lastDraftRestore) > 4 {
                         tab.draftRestoreTries += 1
                         tab.lastDraftRestore = Date()
-                        tab.terminal.insert(pending.replacingOccurrences(of: "\u{0}", with: " "), submit: false)
+                        tab.terminal.insertQueued(pending.replacingOccurrences(of: "\u{0}", with: " "))
                     }
                     continue
                 }
             }
-            let draft = text.isEmpty ? nil : text
+            let draft = text.isEmpty ? nil : tab.terminal.expandPastes(text) ?? text
             if draft != tab.draft { tab.draft = draft }
         }
     }
@@ -1111,7 +1112,7 @@ final class DeckStore: ObservableObject {
     /// again, so it stays in the box and goes first, the way a single Send When Done always worked.
     func toggleSendWhenDone(_ tab: SessionTab) {
         if tab.sendWhenDone { tab.sendWhenDone = false; return }
-        guard let agent = tab.agent, tab.claudePid != nil, let text = InputBox.read(agent, tab.terminal.getTerminal())
+        guard let agent = tab.agent, tab.claudePid != nil, tab.terminal.atBottom, let text = InputBox.read(agent, tab.terminal.getTerminal())
         else { NSSound.beep(); return }
         if text.isEmpty {
             if tab.queuePaused {
@@ -1127,7 +1128,8 @@ final class DeckStore: ObservableObject {
             return
         }
         // Nothing to wait for: send it now.
-        if tab.queued.isEmpty, tab.status == .idle, tab.pendingDraft == nil {
+        let busy = agent != .claude && AgentScreen.status(agent, terminal: tab.terminal.getTerminal(), title: tab.rawTitle) != .idle
+        if tab.queued.isEmpty, tab.status == .idle, !busy, !tab.awaitingTurn, tab.pendingDraft == nil {
             tab.draft = text
             tab.sendWhenDone = true
             sendDraftIfDone(tab)
@@ -1135,7 +1137,8 @@ final class DeckStore: ObservableObject {
         }
         // Long pastes show as "[Pasted text #1 +4 lines]" and images as "[Image #2]": put back what was pasted
         // (an image as its file), so it can be typed again later.
-        guard let full = tab.terminal.expandPastes(text), Self.queueable(full) else {
+        guard InputBox.showsAll(agent, tab.terminal.getTerminal()),
+              let full = tab.terminal.expandPastes(text), Self.queueable(full) else {
             // Can't be typed back (an image or a paste from before Tabwise started): it waits in the box
             // instead, ahead of the queue.
             tab.draft = text
@@ -1167,7 +1170,7 @@ final class DeckStore: ObservableObject {
     /// Whether a message can leave the input box and be typed in again later, as it was.
     private static func queueable(_ text: String) -> Bool {
         let rest = text.replacingOccurrences(of: DropTerminalView.imageTokenPattern, with: "", options: .regularExpression)
-        return rest.range(of: #"\[(Pasted text|Image|Pasted content|Attachment)[^\]]*\]"#, options: .regularExpression) == nil
+        return rest.range(of: #"\[(Pasted text|Image|Pasted [Cc]ontent|Attachment)[^\]]*\]"#, options: .regularExpression) == nil
     }
 
     /// A message as the input box shows it, for comparing: images (Claude's "[Image #3]", or Tabwise's image
@@ -1178,7 +1181,7 @@ final class DeckStore: ObservableObject {
             .filter { !$0.isWhitespace }
     }
 
-    /// Empties Claude's input box: one Backspace per character (and line break), plus a few spare; extras do
+    /// Empties the agent's input box: one Backspace per character (and line break), plus a few spare; extras do
     /// nothing in an empty box. Not Esc or Ctrl-C, which would stop the turn Claude is working on.
     private func clearInputBox(_ tab: SessionTab, _ text: String) {
         tab.terminal.send(txt: "\u{5}") // Ctrl-E: the cursor to the end of the line, in case it was moved
@@ -1220,7 +1223,7 @@ final class DeckStore: ObservableObject {
             guard let self, !tab.archived, tab.claudePid != nil else { return }
             let t = tab.terminal.getTerminal()
             let box = InputBox.read(agent, t) ?? ""
-            let shown = Self.comparable(box), sent = Self.comparable(message)
+            let shown = Self.comparable(tab.terminal.expandPastes(box) ?? box), sent = Self.comparable(message)
             let matches = shown == sent
                 || box.range(of: #"^\[(Pasted text|Pasted content)[^\]]*\]$"#, options: .regularExpression) != nil // a long paste
                 || (!InputBox.showsAll(agent, t) && shown.count >= 30 && sent.hasPrefix(String(shown.prefix(30))))
@@ -1250,8 +1253,8 @@ final class DeckStore: ObservableObject {
         default: return "the session isn't ready yet"
         }
         // Just sent one and Claude hasn't picked it up yet (a reply can start a second or two later).
-        if let sent = tab.queueSentAt, Date().timeIntervalSince(sent) < 20 { return "waiting for \(agent.name) to pick up the last one" }
-        guard let box = InputBox.read(agent, tab.terminal.getTerminal()) else {
+        if tab.awaitingTurn { return "waiting for \(agent.name) to pick up the last one" }
+        guard tab.terminal.atBottom, let box = InputBox.read(agent, tab.terminal.getTerminal()) else {
             return "the input box isn't on screen (a menu or dialog is open, or the tab is scrolled up)"
         }
         if !box.isEmpty { return "something is typed in the input box; send or clear it" }
@@ -1315,7 +1318,7 @@ final class DeckStore: ObservableObject {
         // (Return there would answer the question).
         guard tab.status == .idle, tab.pendingDraft == nil, let agent = tab.agent else { return }
         // No input box on screen (a dialog, a menu): try again on the next poll.
-        guard let text = InputBox.read(agent, tab.terminal.getTerminal()) else { return }
+        guard tab.terminal.atBottom, let text = InputBox.read(agent, tab.terminal.getTerminal()) else { return }
         tab.sendWhenDone = false
         guard !text.isEmpty else { return } // you sent or cleared it yourself
         // The turn stopped without finishing (an API error, the Mac slept, you pressed Esc): keep the draft unsent.

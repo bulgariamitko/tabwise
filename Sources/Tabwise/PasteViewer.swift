@@ -13,9 +13,11 @@ enum PasteViewer {
         let number: Int
         let lines: Int?
         let label: String   // the placeholder as shown
+        var characterCount: Int? = nil
         let context: String // the rest of the row, to tell apart two pastes with the same number
     }
 
+    static let codexPattern = try! NSRegularExpression(pattern: #"\[Pasted [Cc]ontent (\d+) chars?\](?: #\d+)?"#)
     static let pattern = try! NSRegularExpression(pattern: #"\[(Pasted text|Image) #(\d+)(?: \+(\d+) lines?)?\]"#)
 
     enum Found {
@@ -37,6 +39,9 @@ enum PasteViewer {
     static func lookup(_ p: Placeholder, sessionId: String?, recentPastes: [String], recentImages: [String]) -> Found? {
         switch p.kind {
         case .text:
+            if let count = p.characterCount {
+                return recentPastes.last { $0.unicodeScalars.count == count }.map { .text($0) }
+            }
             let mine = p.lines.map { lines in recentPastes.filter { $0.filter { $0 == "\n" }.count == lines } } ?? []
             if let sessionId, let t = sentText(p, sessionId: sessionId, pastedHere: mine) { return .text(t) }
             // Not sent yet (or from a session Claude didn't record): what Tabwise saw pasted, matched by line count.
@@ -247,8 +252,8 @@ enum PasteViewer {
         let alert = NSAlert()
         alert.messageText = "Can't find \(p.label)"
         alert.informativeText = p.kind == .text
-            ? "Claude Code didn't keep this paste, or it was pasted before Tabwise was watching this tab."
-            : "Claude Code didn't keep this image, or it was pasted before Tabwise was watching this tab."
+            ? "Tabwise could not match this paste to text saved for this tab."
+            : "Tabwise could not find this image in the session or on disk."
         if let window { alert.beginSheetModal(for: window) } else { alert.runModal() }
     }
 }

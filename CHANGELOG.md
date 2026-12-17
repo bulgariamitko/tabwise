@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.33
+
+- ⌘ Return queues follow-up messages in the focused terminal, including in split view. Codex now recognizes multiline drafts and long pastes while a turn is running.
+- Draft recovery and resuming by full session ID now work across Claude, Codex, Antigravity and DeepSeek.
+
 ## 0.1.32
 
 - DeepSeek tabs: pick DeepSeek in New Session (or right-click → Start New Session With). Tabwise runs your `deepseek` command if you have one, else Experiential's exp-code on its DeepSeek model, shows when it's working, follows its conversation through /new and /resume, and continues it after a restart

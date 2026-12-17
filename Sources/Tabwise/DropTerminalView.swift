@@ -42,7 +42,7 @@ final class DropTerminalView: LocalProcessTerminalView {
     /// `text` with each "[Pasted text #N +K lines]" replaced by what was pasted; nil if one can't be found.
     /// Placeholders are matched to pastes by line count, the newest paste going to the highest number.
     func expandPastes(_ text: String) -> String? {
-        guard let text = expandImages(text) else { return nil }
+        guard let text = expandImages(text), let text = expandCodexPastes(text) else { return nil }
         let re = try! NSRegularExpression(pattern: #"\[Pasted text #(\d+)(?: \+(\d+) lines?)?\]"#)
         let ns = text as NSString
         let found = re.matches(in: text, range: NSRange(location: 0, length: ns.length))
@@ -66,6 +66,23 @@ final class DropTerminalView: LocalProcessTerminalView {
         }
         return out
     }
+    /// Codex counts Unicode scalars and disambiguates repeated counts with " #2", " #3", …
+    private func expandCodexPastes(_ text: String) -> String? {
+        let ns = text as NSString
+        let matches = PasteViewer.codexPattern.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        var out = text
+        var used = Set<Int>()
+        for match in matches.reversed() {
+            guard let count = Int(ns.substring(with: match.range(at: 1))),
+                  let index = recentPastes.indices.reversed().first(where: {
+                      !used.contains($0) && recentPastes[$0].unicodeScalars.count == count
+                  }) else { return nil }
+            used.insert(index)
+            out = (out as NSString).replacingCharacters(in: match.range, with: recentPastes[index])
+        }
+        return out
+    }
+
     /// `text` with each "[Image #N]" replaced by an image token for the file behind it (the newest image going
     /// to the highest number); nil if one can't be found (an image from before Tabwise started, or gone).
     private func expandImages(_ text: String) -> String? {
@@ -141,6 +158,9 @@ final class DropTerminalView: LocalProcessTerminalView {
         return nil
     }
 
+    // Use the focused terminal, including the second pane of a split.
+    var queueReturn: () -> Bool = { false }
+
     /// Set by the owning tab: Return was pressed here. True when the model router took the message over (it
     /// restarts the agent on another model and sends the message itself), so the key must not reach the agent.
     var routeReturn: () -> Bool = { false }
@@ -149,8 +169,13 @@ final class DropTerminalView: LocalProcessTerminalView {
     /// only confirms the word.
     private static let returnMonitor: Any? = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        guard event.keyCode == 36 || event.keyCode == 76, mods.isEmpty, !event.isARepeat,
+        guard event.keyCode == 36 || event.keyCode == 76,
               let terminal = event.window?.firstResponder as? DropTerminalView, !terminal.hasMarkedText() else { return event }
+        if mods == .command {
+            if event.isARepeat { return nil }
+            return terminal.queueReturn() ? nil : event
+        }
+        guard mods.isEmpty, !event.isARepeat else { return event }
         return terminal.routeReturn() ? nil : event
     }
 
@@ -215,6 +240,14 @@ final class DropTerminalView: LocalProcessTerminalView {
         let text = line.translateToString(trimRight: true).replacingOccurrences(of: "\0", with: " ")
         let ns = text as NSString
         let all = PasteViewer.pattern.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        for m in PasteViewer.codexPattern.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            let start = ns.substring(to: m.range.location).count
+            if (start - slack..<start + m.range.length + slack).contains(col),
+               let count = Int(ns.substring(with: m.range(at: 1))) {
+                return .init(kind: .text, number: 0, lines: nil, label: ns.substring(with: m.range),
+                             characterCount: count, context: "")
+            }
+        }
         // Columns: one character per cell, so the column is the character count before the placeholder.
         let spans = all.map { m -> (NSTextCheckingResult, Int, Int) in
             let start = (ns.substring(to: m.range.location) as String).count

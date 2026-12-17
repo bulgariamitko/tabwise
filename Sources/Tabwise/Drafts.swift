@@ -157,7 +157,11 @@ enum DraftReader {
             return t.first == "›" && (t.count < 2 || t[1] == " ")
         }) else { return nil }
         var bottom = top
-        while bottom + 1 < screen.count, !isBlank(bottom + 1), screen[bottom + 1].text.prefix(2).allSatisfy({ $0 == " " }) { bottom += 1 }
+        // A blank line before the cursor belongs to the draft. Below it, a blank separates the footer.
+        while bottom + 1 < screen.count, bottom < cursorRow || !isBlank(bottom + 1),
+              screen[bottom + 1].text.prefix(2).allSatisfy({ $0 == " " }) {
+            bottom += 1
+        }
         return (top...bottom).contains(cursorRow) ? top...bottom : nil
     }
 
@@ -206,7 +210,7 @@ enum InputBox {
     /// "!…", "$…") or a name still being completed ("@src/…") must reach the agent as typed.
     static func resendable(_ text: String) -> Bool {
         guard let first = text.first, !"/!#$".contains(first) else { return false }
-        if text.range(of: #"\[(Pasted text|Image|Pasted content|Attachment)[^\]]*\]"#, options: .regularExpression) != nil { return false }
+        if text.range(of: #"\[(Pasted text|Image|Pasted [Cc]ontent|Attachment)[^\]]*\]"#, options: .regularExpression) != nil { return false }
         if let last = text.split(whereSeparator: \.isWhitespace).last, last.hasPrefix("@") || last.hasPrefix("/") { return false }
         return true
     }

@@ -9,6 +9,7 @@ let package = Package(
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),
     ],
     targets: [
+        .testTarget(name: "TabwiseTests", dependencies: ["Tabwise"]),
         .executableTarget(
             name: "Tabwise",
             dependencies: ["SwiftTerm", .product(name: "Sparkle", package: "Sparkle")],

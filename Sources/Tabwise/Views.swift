@@ -194,7 +194,7 @@ struct Sidebar: View {
             if dropTargeted {
                 RoundedRectangle(cornerRadius: 8)
                     .strokeBorder(Color.accentColor, lineWidth: 2)
-                    .overlay(Text("Drop a folder to start Claude there").font(.callout).padding(8)
+                    .overlay(Text("Drop a folder to start \(AppActions.lastAgent.name) there").font(.callout).padding(8)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6)))
                     .padding(6)
             }
@@ -206,7 +206,7 @@ struct Sidebar: View {
                     var isDir: ObjCBool = false
                     FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
                     let dir = isDir.boolValue ? url.path : url.deletingLastPathComponent().path
-                    DispatchQueue.main.async { store.newClaude(in: dir) }
+                    DispatchQueue.main.async { store.newAgent(AppActions.lastAgent, in: dir) }
                 }
             }
             return true
@@ -614,7 +614,7 @@ struct FolderGroupHeader: View {
             }
             Spacer()
             Button {
-                store.newClaude(in: tabs.first?.cwd ?? NSHomeDirectory())
+                store.newAgent(tabs.first?.agent ?? AppActions.lastAgent, in: tabs.first?.cwd ?? NSHomeDirectory())
             } label: { Image(systemName: "plus") }
             .buttonStyle(.borderless)
             .help("New session in \(key)")
@@ -712,7 +712,7 @@ struct TabMeta: View {
                 } else if let draft = tab.draft {
                     Label("Draft", systemImage: "pencil.line")
                         .foregroundStyle(.yellow.opacity(0.9))
-                        .help("Unsent text in the input box (kept across restarts):\n\(draft)\n\n⌘↩ sends it once Claude finishes.")
+                        .help("Unsent text in the input box (kept across restarts):\n\(draft)\n\n⌘↩ sends it once \(tab.agent?.name ?? "the agent") finishes.")
                 }
                 if let git = tab.git {
                     Label(git.label, systemImage: "arrow.triangle.branch")
@@ -807,7 +807,7 @@ struct EmptyState: View {
         VStack(spacing: 14) {
             Image(systemName: "rectangle.stack").font(.system(size: 40)).foregroundStyle(.secondary)
             Text("No sessions yet").font(.title2)
-            Text("Start a new Claude session, import the ones running in Terminal,\nor drop a folder onto the sidebar.")
+            Text("Start a new session, import the ones running in Terminal,\nor drop a folder onto the sidebar.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
             HStack {
@@ -1041,7 +1041,7 @@ struct ResumeSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Resume a session").font(.title2.bold())
-            Text("Paste a claude command or just a session ID; claude --continue picks up the folder's last conversation. Flags like --permission-mode are kept and reused whenever this tab restarts.")
+            Text("Paste a full session ID from any supported agent, or a Claude command. Claude flags like --permission-mode are kept across restarts.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -1075,7 +1075,19 @@ struct ResumeSheet: View {
             chosen = nil
             guard let id = command.sessionId else { matches = []; return }
             try? await Task.sleep(for: .milliseconds(150))
-            matches = SessionLookup.find(id)
+            guard !Task.isCancelled else { return }
+            if UUID(uuidString: id) != nil, let link = store.sessionLink(id) {
+                switch link {
+                case .agent(let agent, let cwd):
+                    matches = [SessionLookup(sessionId: id, cwd: cwd, title: agent.name + " · " + id)]
+                case .tab(let tab):
+                    matches = [SessionLookup(sessionId: id, cwd: tab.cwd, title: tab.displayName)]
+                case .transcript:
+                    matches = SessionLookup.find(id)
+                }
+            } else {
+                matches = SessionLookup.find(id)
+            }
             if let cwd = match?.cwd { folder = cwd }
             searched = true
         }
@@ -1158,7 +1170,11 @@ struct ResumeSheet: View {
             return
         }
         if let m = match { cmd.sessionId = m.sessionId }
-        store.resume(cmd, cwd: folder, quitOriginal: quitOriginal)
+        if let id = cmd.sessionId, case .agent? = store.sessionLink(id) {
+            store.openSessionLink(id)
+        } else {
+            store.resume(cmd, cwd: folder, quitOriginal: quitOriginal)
+        }
         dismiss()
     }
 }
