@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.34
+
+- Click a slash-command suggestion (such as /model, or "stop" after /voice) in a Claude, Codex, Antigravity or DeepSeek session to complete it. The pointer turns into a hand when you are over one
+- Codex: what you type after a slash command is now recognized as part of your draft, even though Codex shows it in grey
+
 ## 0.1.33
 
 - ⌘ Return queues follow-up messages in the focused terminal, including in split view. Codex now recognizes multiline drafts and long pastes while a turn is running.

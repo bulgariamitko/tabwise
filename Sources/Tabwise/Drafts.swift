@@ -103,13 +103,19 @@ enum DraftReader {
     /// when the cursor is in it. "" when it's empty (the hint in it is dim), nil when it isn't on screen.
     static func readCodex(_ terminal: Terminal) -> String? {
         let screen = rows(terminal)
-        guard let box = codexBox(screen, cursorRow: terminal.getCursorLocation().y) else { return nil }
+        let cursor = terminal.getCursorLocation()
+        guard let box = codexBox(screen, cursorRow: cursor.y) else { return nil }
         let top = box.lowerBound
         var out = ""
         for i in box {
             let (chars, faint) = screen[i]
             var line = ""
-            for j in min(2, chars.count)..<chars.count where !faint[j] { line.append(chars[j]) }
+            // Codex colors slash arguments grey, just like placeholder text.
+            // Characters already behind the cursor in a command are real input.
+            let command = i == top && i == cursor.y && chars.count > 2 && chars[2] == "/"
+            for j in min(2, chars.count)..<chars.count where !faint[j] || (command && j < cursor.x) {
+                line.append(chars[j])
+            }
             line = line.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
             if i == top { out = line; continue }
             // A line broken by the box's width continues the sentence; one you broke yourself starts a new line.

@@ -267,6 +267,15 @@ final class DropTerminalView: LocalProcessTerminalView {
                                        label: ns.substring(with: match.range), context: context)
     }
 
+    var suggestionAgent: Agent?
+
+    private func suggestionKeys(at point: NSPoint) -> String? {
+        guard let agent = suggestionAgent, claudeActive(), atBottom, !hasMarkedText(),
+              !allowMouseReporting || getTerminal().mouseMode == .off, let cell = cellSize else { return nil }
+        return SuggestionClick.keys(in: getTerminal(), agent: agent,
+                                    row: Int((frame.height - point.y) / cell.height), column: Int(point.x / cell.width))
+    }
+
     private var clickStart: NSPoint?
     private var linkTracking: NSTrackingArea?
     private var pointing = false
@@ -294,6 +303,10 @@ final class DropTerminalView: LocalProcessTerminalView {
             }
             return
         }
+        if let keys = suggestionKeys(at: point) {
+            send(txt: keys)
+            return
+        }
         if let id = sessionId(at: point) { Self.openSession(id); return }
         if let p = pastePlaceholder(at: point) {
             PasteViewer.show(p, sessionId: sessionIdForPastes(), recentPastes: recentPastes, recentImages: recentImages, over: window)
@@ -314,7 +327,7 @@ final class DropTerminalView: LocalProcessTerminalView {
     private lazy var hoverOwner = HoverOwner { [weak self] event, inside in
         guard let self else { return }
         let point = self.convert(event.locationInWindow, from: nil)
-        let over = inside && (self.sessionId(at: point) != nil || self.pastePlaceholder(at: point) != nil)
+        let over = inside && (self.sessionId(at: point) != nil || self.pastePlaceholder(at: point) != nil || self.suggestionKeys(at: point) != nil)
         if over { NSCursor.pointingHand.set() } else if self.pointing { NSCursor.iBeam.set() }
         self.pointing = over
     }

@@ -168,6 +168,7 @@ final class SessionTab: ObservableObject, Identifiable {
         let box = TerminalDelegate(tab: self)
         delegateBox = box
         terminal.processDelegate = box
+        terminal.suggestionAgent = agent
         terminal.claudeActive = { [weak self] in
             guard let self else { return false }
             return [.idle, .working, .waiting].contains(self.status) || (self.isAgent && self.status == .starting)
