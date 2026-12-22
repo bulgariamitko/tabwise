@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.38
+
+- Computers: connect your other Macs over SSH (Settings → Manage Computers…, picks them from Tailscale if you use it) and see all their Claude, Codex, Antigravity and DeepSeek sessions live in the sidebar. Click one to open it here and type in it
+- Send to Computer (right-click a Claude session): the conversation moves to the other Mac and goes on there, so you can close this one; the tab here becomes a live view and reconnects by itself. Bring Back to This Mac moves it back. The project travels through git: Tabwise asks every time there are uncommitted or unpushed changes, and never overwrites changes on the other side
+- A moved session works as it did: the project's memory always goes along, and, if you agree for that computer, so does your Claude setup (CLAUDE.md, settings, hooks, skills, commands, agents, plugins and MCP servers with their scripts). What you changed on the other Mac yourself is never overwritten
+- Images and files dropped or pasted into a session on another Mac are copied there first
+- Tabwise no longer makes macOS offer to install the developer tools on a Mac without git
+- Moving a session to or from another Mac now takes all of the project's files: the ones git ignores (.env, local settings, data), or the whole folder when it isn't a git project. Only what changed is copied the next time, the newer version of a file wins, the replaced one is kept in ~/.tabwise/replaced, and nothing is deleted
+- A session on another Mac is always listed under that Mac in the sidebar, also when it's open here, and your computers come right after Pinned
+- Continue in New Session (right-click a session): start a new session that already knows what this one is about. Full Copy keeps the whole conversation (Claude, Codex and DeepSeek); Summary starts a nearly empty session, in any agent, that first reads a short record of the conversation and sums it up. The original session stays as it is
+- The right-click menu is shorter: related actions are grouped under Color and Group, New Session in This Folder, Messages, Session Settings (model, effort, auto-allow) and More
+
 ## 0.1.34
 
 - Click a slash-command suggestion (such as /model, or "stop" after /voice) in a Claude, Codex, Antigravity or DeepSeek session to complete it. The pointer turns into a hand when you are over one
