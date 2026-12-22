@@ -258,6 +258,7 @@ final class DeckStore: ObservableObject {
         SessionTab.onReturn = { [weak self] tab in self?.returnPressed(tab) ?? false }
         DropTerminalView.knowsSession = { [weak self] id in self?.sessionLink(id) != nil }
         DropTerminalView.openSession = { [weak self] id in self?.openSessionLink(id) }
+        computers.viewed = { [weak self] ref in self?.tabs.first { $0.remote?.computer == ref.computer && $0.remote?.tab == ref.tab } }
         computers.launch()
         live.start()
         let restored = load()
@@ -509,16 +510,25 @@ final class DeckStore: ObservableObject {
 
     /// Stops the session to free memory and tucks it into the Archived section.
     /// Put a tab to sleep: its Claude process stops (freeing memory) but the tab and conversation stay.
+    /// One that runs on another computer is put to sleep there; the view here follows once it is.
     func sleep(_ tab: SessionTab) {
+        if let ref = tab.remote, let c = computers.computer(ref.computer), tab.status != .notStarted {
+            Task { if await rest(ref.tab, on: c) { asleep(tab) } }
+            return
+        }
+        asleep(tab)
+    }
+
+    private func asleep(_ tab: SessionTab) {
         tab.sleep()
         if splitID == tab.id { splitID = nil }
         updateBadge()
         objectWillChange.send()
     }
 
-    /// Everything except the tab you're on (and the one beside it in split view).
+    /// Everything on this Mac except the tab you're on (and the one beside it in split view).
     func sleepOthers() {
-        for tab in liveTabs where tab.id != selectedID && tab.id != splitID && tab.status != .notStarted { tab.sleep() }
+        for tab in liveTabs where tab.id != selectedID && tab.id != splitID && tab.status != .notStarted && tab.remote == nil { tab.sleep() }
         updateBadge()
         objectWillChange.send()
     }

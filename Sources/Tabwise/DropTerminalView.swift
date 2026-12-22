@@ -494,8 +494,17 @@ final class DropTerminalView: LocalProcessTerminalView {
         super.setFrameSize(newSize)
     }
 
+    /// Which other computer's Tabwise typed here last; nil once you type on this one.
+    var typingViewer: UUID?
+    /// When you last pressed a key here.
+    private(set) var lastKey = Date.distantPast
+
     private static let ownerMonitor: Any? = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-        (event.window?.firstResponder as? DropTerminalView)?.takeBack()
+        if let terminal = event.window?.firstResponder as? DropTerminalView {
+            terminal.takeBack()
+            terminal.typingViewer = nil
+            terminal.lastKey = Date()
+        }
         return event
     }
 

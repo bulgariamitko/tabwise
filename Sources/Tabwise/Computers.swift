@@ -111,11 +111,15 @@ final class ComputerStore: ObservableObject {
     }
 
     static weak var current: ComputerStore?
+    /// This running Tabwise, to the other computers.
+    nonisolated static let viewer = UUID()
 
     @Published private(set) var computers: [Computer] = []
     @Published private(set) var links: [UUID: Link] = [:]
     private var watches: [UUID: Watch] = [:]
     private var stopped = false
+    /// The tab here that shows a session there (set by DeckStore).
+    var viewed: ((RemoteRef) -> SessionTab?)?
     private static var url: URL { DeckStore.stateURL.deletingLastPathComponent().appendingPathComponent("computers.json") }
 
     private final class Watch {
@@ -123,6 +127,8 @@ final class ComputerStore: ObservableObject {
         var input: Pipe?
         var buffer = Data()
         var failures = 0
+        /// The session there that's hearing this Mac's microphone.
+        var listening: UUID?
         func stop() { process?.terminationHandler = nil; process?.terminate(); process = nil; input = nil }
     }
 
@@ -180,7 +186,7 @@ final class ComputerStore: ObservableObject {
         if links[id] == nil { links[id] = .connecting }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        p.arguments = c.ssh(c.live("watch"))
+        p.arguments = c.ssh(c.live("watch", Live.Request(op: "watch", viewer: Self.viewer)))
         let (input, out, err) = (Pipe(), Pipe(), Pipe())
         p.standardInput = input // closes with us, which is how the other side knows we're gone
         p.standardOutput = out
@@ -196,6 +202,8 @@ final class ComputerStore: ObservableObject {
                 MainActor.assumeIsolated {
                     guard let self, let watch, self.watches[id] === watch else { return }
                     watch.process = nil
+                    watch.listening = nil
+                    Dictation.shared.listen(nil, computer: id, output: nil)
                     watch.failures += 1
                     self.links[id] = .failed(c.explain(p.terminationStatus, text))
                     let wait = min(60, 3 * pow(1.7, Double(watch.failures - 1)))
@@ -218,8 +226,14 @@ final class ComputerStore: ObservableObject {
         while let end = watch.buffer.firstIndex(of: 10) {
             let line = Data(watch.buffer[..<end])
             watch.buffer = Data(watch.buffer[(end + 1)...])
-            guard let s = try? Live.decoder.decode(Live.Snapshot.self, from: line) else { continue }
+            guard var s = try? Live.decoder.decode(Live.Snapshot.self, from: line) else { continue }
             watch.failures = 0
+            if s.listen != watch.listening {
+                watch.listening = s.listen
+                let tab = s.listen.flatMap { there in viewed?(RemoteRef(computer: id, tab: there)) }
+                Dictation.shared.listen(tab, computer: id, output: watch.input?.fileHandleForWriting)
+            }
+            s.listen = nil
             if links[id] != .connected(s) { links[id] = .connected(s) }
         }
     }
@@ -611,6 +625,18 @@ extension DeckStore {
         return tab
     }
 
+    /// Puts a session on another computer to sleep there (or wakes it); true when it did.
+    @discardableResult
+    func rest(_ session: UUID, on c: Computer, wake: Bool = false) async -> Bool {
+        let answer = await c.call(Live.Request(op: wake ? "wake" : "sleep", tab: session))
+        guard let error = answer.error else { return true }
+        let alert = NSAlert()
+        alert.messageText = wake ? "The session couldn't be woken" : "The session couldn't be put to sleep"
+        alert.informativeText = error
+        alert.runModal()
+        return false
+    }
+
     /// Each second: a view's status is the one its own computer reports; a dropped connection is picked up again.
     func pollRemote(_ tab: SessionTab, _ ref: RemoteRef) {
         guard let c = computers.computer(ref.computer) else { tab.remoteNote = "This computer was removed"; tab.status = .exited; return }
@@ -634,6 +660,8 @@ extension DeckStore {
             return
         }
         note(nil)
+        // Put to sleep there (or by its own settings): the view sleeps too, instead of waking it by reconnecting.
+        if s.status == "asleep", Date().timeIntervalSince(tab.startedAt) > 8 { tab.sleep(); objectWillChange.send(); return }
         if tab.registryName != s.name { tab.registryName = s.name }
         if tab.cwd != s.cwd { tab.cwd = s.cwd }
         if tab.transcript.preview != s.preview { tab.transcript.preview = s.preview }
@@ -689,6 +717,9 @@ struct ComputerSection<Row: View>: View {
                     .onTapGesture { store.view(s, on: computer) }
                     .contextMenu {
                         Button("Open Here, Live") { store.view(s, on: computer) }
+                        Button(s.status == "asleep" ? "Wake Up" : "Put to Sleep (free memory)") {
+                            AppActions.toggleSleep(s, on: computer, store: store)
+                        }
                         if s.agent == Agent.claude.rawValue, s.sessionId != nil {
                             Button("Bring to This Mac") { Task { await store.bring(s, from: computer) } }
                         }

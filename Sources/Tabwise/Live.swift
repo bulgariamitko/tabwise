@@ -34,6 +34,8 @@ enum Live {
         var full: Bool?
         /// Which project a folder without git is (ProjectFiles).
         var project: String?
+        /// Which running Tabwise asks (`ComputerStore.viewer`), so sound is asked from the one you type in.
+        var viewer: UUID?
     }
 
     struct Response: Codable {
@@ -70,6 +72,8 @@ enum Live {
         var computer: String
         var version: String
         var sessions: [Session]
+        /// The session that wants to hear this viewer's microphone right now (voice mode, see Dictation).
+        var listen: UUID?
     }
 
     static let encoder: JSONEncoder = { let e = JSONEncoder(); e.dateEncodingStrategy = .iso8601; return e }()
@@ -79,6 +83,8 @@ enum Live {
 
     // Messages from a viewer, after its first line: a type byte, a 4-byte length, the bytes.
     static let inputFrame: UInt8 = 0, resizeFrame: UInt8 = 1
+    /// Microphone sound, from a watcher.
+    static let soundFrame: UInt8 = 2
 
     static func frame(_ type: UInt8, _ payload: Data) -> Data {
         let n = UInt32(payload.count)
@@ -91,7 +97,7 @@ enum Live {
         while buffer.count >= 5 {
             let h = [UInt8](buffer.prefix(5))
             let n = Int(h[1]) << 24 | Int(h[2]) << 16 | Int(h[3]) << 8 | Int(h[4])
-            guard h[0] <= 1, n <= 16 << 20 else { return nil }
+            guard h[0] <= soundFrame, n <= 16 << 20 else { return nil }
             guard buffer.count >= 5 + n else { break }
             out.append((h[0], Data(buffer.dropFirst(5).prefix(n))))
             buffer = Data(buffer.dropFirst(5 + n))
@@ -185,6 +191,8 @@ final class LiveConnection: @unchecked Sendable {
     private var closed = false
     /// The viewer's window size (read and set on the main thread).
     var size: (cols: Int, rows: Int)?
+    /// Which Tabwise is on the other end (main thread).
+    var viewer: UUID?
 
     init(fd: Int32) { self.fd = fd }
 
@@ -222,6 +230,8 @@ final class LiveServer {
     private var watchers: [ObjectIdentifier: LiveConnection] = [:]
     private var lastSnapshot: Live.Snapshot?
     private var lastSent = Date.distantPast
+    /// Claude's recording for voice mode here, and the watcher whose microphone it gets.
+    private var mic: (recorder: LiveConnection, tab: UUID, from: LiveConnection)?
 
     init(store: DeckStore) { self.store = store }
 
@@ -253,9 +263,25 @@ final class LiveServer {
         guard let first = Live.readLine(c.fd), let request = try? Live.decoder.decode(Live.Request.self, from: first.line) else { return }
         switch request.op {
         case "watch":
-            DispatchQueue.main.async { MainActor.assumeIsolated { server?.addWatcher(c) } }
-            while Live.read(c.fd) != nil {}
-            DispatchQueue.main.async { MainActor.assumeIsolated { server?.watchers[ObjectIdentifier(c)] = nil } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { server?.addWatcher(c, request.viewer) } }
+            var buffer = first.rest
+            while let frames = Live.frames(&buffer) {
+                for f in frames where f.type == Live.soundFrame {
+                    DispatchQueue.main.async { MainActor.assumeIsolated { server?.heard(f.payload, from: c) } }
+                }
+                guard let more = Live.read(c.fd) else { break }
+                buffer += more
+            }
+            DispatchQueue.main.async { MainActor.assumeIsolated { server?.removeWatcher(c) } }
+        case "mic":
+            DispatchQueue.main.async { MainActor.assumeIsolated { server?.startMic(c, request.tab) } }
+            while Live.read(c.fd) != nil {} // Claude stops recording by ending `rec`
+            DispatchQueue.main.async { MainActor.assumeIsolated { server?.endMic(c) } }
+        case "sleep", "wake":
+            let done = DispatchSemaphore(value: 0)
+            DispatchQueue.main.async { MainActor.assumeIsolated { c.send(Live.line(server?.rest(request) ?? Live.Response())); done.signal() } }
+            done.wait()
+            flush(c)
         case "attach":
             DispatchQueue.main.async { MainActor.assumeIsolated { server?.attach(c, request) } }
             var buffer = first.rest
@@ -318,7 +344,8 @@ final class LiveServer {
 
     static var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?" }
 
-    private func addWatcher(_ c: LiveConnection) {
+    private func addWatcher(_ c: LiveConnection, _ viewer: UUID?) {
+        c.viewer = viewer
         watchers[ObjectIdentifier(c)] = c
         c.send(Live.line(snapshot()))
     }
@@ -331,7 +358,43 @@ final class LiveServer {
         lastSnapshot = now
         lastSent = Date()
         let line = Live.line(now)
-        watchers.values.forEach { $0.send(line) }
+        watchers.values.forEach { if let mic, mic.from === $0 { tell($0, listen: mic.tab) } else { $0.send(line) } }
+    }
+
+    private func removeWatcher(_ c: LiveConnection) {
+        watchers[ObjectIdentifier(c)] = nil
+        if let mic, mic.from === c { mic.recorder.finish(); self.mic = nil }
+    }
+
+    // MARK: Voice mode with the viewer's microphone (see Dictation)
+
+    private func startMic(_ c: LiveConnection, _ id: UUID?) {
+        guard let tab = tab(id), let viewer = tab.terminal.typingViewer,
+              let from = watchers.values.first(where: { $0.viewer == viewer }) else {
+            c.send(Live.line(Live.Response(error: "Nobody is using this session from another computer.")))
+            c.finish()
+            return
+        }
+        if let old = mic { old.recorder.finish(); tell(old.from, listen: nil) }
+        mic = (c, tab.id, from)
+        c.send(Live.line(Live.Response()))
+        tell(from, listen: tab.id)
+    }
+
+    private func endMic(_ c: LiveConnection) {
+        guard let mic, mic.recorder === c else { return }
+        self.mic = nil
+        tell(mic.from, listen: nil)
+    }
+
+    private func heard(_ sound: Data, from c: LiveConnection) {
+        if let mic, mic.from === c { mic.recorder.send(sound) }
+    }
+
+    private func tell(_ c: LiveConnection, listen: UUID?) {
+        var s = snapshot()
+        s.listen = listen
+        c.send(Live.line(s))
     }
 
     // MARK: A viewer's terminal
@@ -344,6 +407,7 @@ final class LiveServer {
         }
         tab.startIfNeeded()
         c.send(Live.line(Live.Response()))
+        c.viewer = request.viewer
         c.size = (request.cols ?? 80, request.rows ?? 24)
         tab.terminal.addViewer(c)
     }
@@ -358,6 +422,7 @@ final class LiveServer {
         } else {
             let typed = Live.withoutAnswers(payload)
             guard !typed.isEmpty else { return }
+            terminal.typingViewer = c.viewer
             terminal.fit(c) // the screen follows whoever is typing
             terminal.process.send(data: [UInt8](typed)[...])
         }
@@ -371,6 +436,13 @@ final class LiveServer {
         }
         guard FileManager.default.fileExists(atPath: cwd) else { return Live.Response(error: "The folder \(cwd) doesn't exist there.") }
         return Live.Response(tab: store.openMoved(agent, session: session, cwd: cwd, name: r.name, args: r.args ?? [], draft: r.message).id)
+    }
+
+    /// Puts a session to sleep, or wakes it, for another computer.
+    private func rest(_ r: Live.Request) -> Live.Response {
+        guard let store, let tab = tab(r.tab), !tab.archived else { return Live.Response(error: "That session isn't open there any more.") }
+        if r.op == "wake" { store.wake(tab) } else { tab.terminal.dropViewers(); store.sleep(tab) }
+        return Live.Response()
     }
 
     /// Stops a session that's moving to another computer: archived here, its conversation kept.
@@ -423,7 +495,8 @@ enum LiveCLI {
         let request = args.dropFirst().first.flatMap { Data(base64Encoded: $0) }
             .flatMap { try? Live.decoder.decode(Live.Request.self, from: $0) }
         switch (args.first, request) {
-        case ("watch", _): watch()
+        case ("watch", let r): watch(r ?? Live.Request(op: "watch"))
+        case ("mic", _): VoiceRecorder.run(Array(args.dropFirst()))
         case ("call", let r?): call(r)
         case ("attach", let r?): attach(r)
         case ("import", let r?):
@@ -490,13 +563,24 @@ enum LiveCLI {
     }
 
     /// Reports the sessions until the connection goes; while Tabwise isn't running, says so and keeps looking.
-    private static func watch() -> Never {
+    private static func watch(_ request: Live.Request) -> Never {
         var saidClosed = Date.distantPast
-        Thread.detachNewThread { while Live.read(0) != nil {}; exit(0) } // the other computer hung up
+        let app = AppSocket()
+        Thread.detachNewThread { // microphone sound, for voice mode; the end means the other computer hung up
+            var buffer = Data()
+            while let data = Live.read(0) {
+                buffer += data
+                guard let frames = Live.frames(&buffer) else { break }
+                frames.forEach { app.write(Live.frame($0.type, $0.payload)) } // whole ones: Tabwise may restart in between
+            }
+            exit(0)
+        }
         while true {
             if let fd = Live.connect() {
-                Live.write(fd, Live.line(Live.Request(op: "watch")))
+                Live.write(fd, Live.line(request))
+                app.set(fd)
                 while let data = Live.read(fd) { if !Live.write(1, data) { exit(0) } }
+                app.set(nil)
                 close(fd)
                 saidClosed = .distantPast
             }
@@ -507,6 +591,14 @@ enum LiveCLI {
             }
             sleep(2)
         }
+    }
+
+    /// The connection to the app, which comes and goes with it.
+    private final class AppSocket: @unchecked Sendable {
+        private let lock = NSLock()
+        private var fd: Int32?
+        func set(_ fd: Int32?) { lock.lock(); self.fd = fd; lock.unlock() }
+        func write(_ data: Data) { lock.lock(); defer { lock.unlock() }; if let fd { Live.write(fd, data) } }
     }
 
     private static var resizeSource: DispatchSourceSignal?

@@ -290,7 +290,11 @@ struct Sidebar: View {
         Button("Rename…") { renameText = tab.customName ?? tab.displayName; renaming = tab }
         Menu("Color and Group") { organizeMenu(for: tab) }
         Divider()
-        Button("Close Tab (Keeps Running on \(name))") { AppActions.close(tab, store: store) }
+        Button(tab.status == .notStarted ? "Wake Up" : "Put to Sleep on \(name) (free memory)") {
+            AppActions.toggleSleep(tab, store: store)
+        }
+        .keyboardShortcut("s", modifiers: .command)
+        Button(tab.status == .notStarted ? "Close Tab" : "Close Tab (Keeps Running on \(name))") { AppActions.close(tab, store: store) }
             .keyboardShortcut("w", modifiers: .command)
     }
 
@@ -608,7 +612,7 @@ struct SleepingPlaceholder: View {
         VStack(spacing: 14) {
             Image(systemName: "moon.zzz").font(.system(size: 40)).foregroundStyle(.secondary)
             Text(tab.displayName).font(.title2)
-            Text("This session is asleep and uses no memory.\nWake it up to continue the conversation where you left off.")
+            Text("This session is asleep\(tab.remote != nil ? tab.remoteName.map { " on \($0)" } ?? "" : "") and uses no memory.\nWake it up to continue the conversation where you left off.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
             Button("Wake Up") { store.wake(tab) }.keyboardShortcut(.defaultAction)

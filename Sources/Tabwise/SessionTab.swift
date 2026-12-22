@@ -286,7 +286,7 @@ final class SessionTab: ObservableObject, Identifiable {
         status = .starting
         guard let c = ComputerStore.current?.computer(remote.computer) else { status = .exited; return }
         remoteName = c.name
-        terminal.startProcess(executable: "/usr/bin/ssh", args: c.ssh(tty: true, c.live("attach", Live.Request(op: "attach", tab: remote.tab))),
+        terminal.startProcess(executable: "/usr/bin/ssh", args: c.ssh(tty: true, c.live("attach", Live.Request(op: "attach", tab: remote.tab, viewer: ComputerStore.viewer))),
                               environment: Self.environment(), currentDirectory: NSHomeDirectory())
         shellPid = terminal.process.shellPid
     }
@@ -340,7 +340,10 @@ final class SessionTab: ObservableObject, Identifiable {
             else if let forkedFrom { parts += ["--resume", ResumeCommand.shellQuote(forkedFrom), "--fork-session"] }
             if let readable { parts += ["--add-dir", ResumeCommand.shellQuote(readable)] }
             if let prompt { parts += ["--", ResumeCommand.shellQuote(prompt)] }
-            let claude = parts.joined(separator: " ")
+            var claude = parts.joined(separator: " ")
+            // Voice mode on a Mac without a microphone records through this `rec` (Dictation). Here and not in the
+            // environment, where the login shell would move it behind everything else.
+            if let voice = VoiceRecorder.dir { claude = "PATH=\(ResumeCommand.shellQuote(voice)):\"$PATH\" " + claude }
             // Drop into a shell when claude exits so the tab stays usable.
             command = "\(claude); \(command)"
         } else if let agent {

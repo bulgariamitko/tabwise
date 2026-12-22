@@ -93,15 +93,24 @@ enum AppActions {
     /// ⌘S: sleep a running tab (asking first if Claude is mid-reply), or wake a sleeping one.
     static func toggleSleep(_ tab: SessionTab, store: DeckStore) {
         if tab.status == .notStarted { store.wake(tab); return }
-        if tab.status == .working, tab.remote == nil {
-            let alert = NSAlert()
-            alert.messageText = "Put “\(tab.displayName)” to sleep?"
-            alert.informativeText = "\(tab.agent?.name ?? "Claude") is still working in this tab; its current reply will be interrupted. Everything up to now is kept, and waking the tab resumes the conversation."
-            alert.addButton(withTitle: "Put to Sleep")
-            alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
-        }
+        if tab.status == .working, !confirmSleep(tab.displayName, tab.agent) { return }
         store.sleep(tab)
+    }
+
+    /// The same for a session on another computer that isn't open here.
+    static func toggleSleep(_ s: Live.Session, on c: Computer, store: DeckStore) {
+        let wake = s.status == "asleep"
+        if s.status == "working", !confirmSleep(s.name, s.agent.flatMap(Agent.init(rawValue:))) { return }
+        Task { await store.rest(s.id, on: c, wake: wake) }
+    }
+
+    private static func confirmSleep(_ name: String, _ agent: Agent?) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Put “\(name)” to sleep?"
+        alert.informativeText = "\(agent?.name ?? "Claude") is still working in this tab; its current reply will be interrupted. Everything up to now is kept, and waking the tab resumes the conversation."
+        alert.addButton(withTitle: "Put to Sleep")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     static func copySessionID(_ tab: SessionTab) {

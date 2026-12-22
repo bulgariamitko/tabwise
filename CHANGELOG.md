@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.39
+
+- Voice mode works in a session that runs on another Mac without a microphone (a Mac mini, say): hold Space in its tab here and Claude there hears this Mac's microphone. Only while Claude is listening, and only right after you press a key in that tab. Both Macs need this version, and sessions already running there need a restart
+- Put to Sleep now works for sessions on another Mac: it stops the session there and frees its memory, where before it only closed the view here. ⌘S or right-click, also for the sessions you haven't opened here. A session put to sleep on the other Mac no longer wakes up because its view reconnects
+- Put Other Tabs to Sleep leaves sessions on your other Macs running
+
 ## 0.1.38
 
 - Computers: connect your other Macs over SSH (Settings → Manage Computers…, picks them from Tailscale if you use it) and see all their Claude, Codex, Antigravity and DeepSeek sessions live in the sidebar. Click one to open it here and type in it

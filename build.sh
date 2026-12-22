@@ -47,6 +47,7 @@ cp build.noindex/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp Resources/statusline.sh "$APP/Contents/Resources/statusline.sh"   # built-in status line
 cp CHANGELOG.md "$APP/Contents/Resources/CHANGELOG.md"            # Tabwise → What's New
 chmod +x "$APP/Contents/Resources/statusline.sh"
+ditto Resources/voice "$APP/Contents/Resources/voice"               # `rec` for voice mode without a microphone
 
 # Claude Code mods (plugin folders) loaded into every session; dev-only files stay behind.
 MODS_DIR="${MODS_DIR:-$(cd .. && pwd)/mods}"

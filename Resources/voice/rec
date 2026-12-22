@@ -1,0 +1,4 @@
+#!/bin/sh
+# Voice mode on a Mac without a microphone: Claude Code runs `rec`, and Tabwise answers with the microphone of the
+# computer the session is being used from (see Sources/Tabwise/Dictation.swift).
+exec "$(dirname "$0")/../../MacOS/Tabwise" --live mic "$@"
