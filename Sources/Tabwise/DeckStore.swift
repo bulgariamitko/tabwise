@@ -342,6 +342,53 @@ final class DeckStore: ObservableObject {
         add(tab, select: true)
     }
 
+    /// New session that knows `tab`'s conversation: a full copy of it, which goes its own way from here.
+    func continueAsCopy(_ tab: SessionTab) {
+        guard let agent = tab.agent, agent.canFork, let id = tab.sessionId, Bounded.exists(tab.cwd) else { NSSound.beep(); return }
+        let cwd = tab.cwd
+        guard Bounded.run(timeout: 1, fallback: true, { AgentSessions.exists(agent, sessionId: id, cwd: cwd) }) else { nothingToContinue(); return }
+        let copy = SessionTab(agent: agent, sessionId: nil, cwd: cwd, customName: tab.displayName + " (copy)", group: tab.group)
+        copy.forkedFrom = id
+        copy.extraArgs = tab.extraArgs
+        copy.modelPick = tab.modelPick
+        copy.effortPick = tab.effortPick
+        copy.tier = tab.tier
+        sidebarMode = .open
+        add(copy, select: true)
+    }
+
+    /// New session, with any agent, that starts by reading a short record of `tab`'s conversation and summing it up.
+    func continueFromSummary(_ tab: SessionTab, with agent: Agent) {
+        guard let from = tab.agent, let id = tab.sessionId, Bounded.exists(tab.cwd) else { NSSound.beep(); return }
+        let (cwd, title, group) = (tab.cwd, tab.displayName, tab.group)
+        let (args, model, effort) = (tab.extraArgs, tab.modelPick, tab.effortPick)
+        let root = Self.stateURL.deletingLastPathComponent().appendingPathComponent("handoffs")
+        // Reading a long conversation can take a moment: off the main thread.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let file = Handoff.write(from, sessionId: id, cwd: cwd, title: title, in: root)
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    guard let file else { self.nothingToContinue(); return }
+                    let new = SessionTab(agent: agent, sessionId: nil, cwd: cwd, customName: title + " (continued)", group: group)
+                    new.firstPrompt = Handoff.prompt(file: file.path, agent: from)
+                    new.handoffDir = file.deletingLastPathComponent().path
+                    if agent == from { new.extraArgs = args; new.modelPick = model; new.effortPick = effort }
+                    if Router.enabled { new.tier = .everyday }
+                    self.sidebarMode = .open
+                    self.add(new, select: true)
+                }
+            }
+        }
+    }
+
+    private func nothingToContinue() {
+        let alert = NSAlert()
+        alert.messageText = "Nothing to continue yet"
+        alert.informativeText = "This session has no saved conversation. Send it a message first."
+        alert.runModal()
+    }
+
     /// Resume (or start) from a pasted `claude …` command or a bare session ID.
     /// If the session is already a tab, jump to it; if it runs in another window, optionally quit it there first.
     func resume(_ cmd: ResumeCommand, cwd: String, quitOriginal: Bool) {
@@ -1019,6 +1066,12 @@ final class DeckStore: ObservableObject {
                     self.transcriptsBusy = false
                     var resort = false
                     for result in results {
+                        // A copied conversation is now saved under its own ID: from here on it's resumed, not copied.
+                        if let copy = self.tabs.first(where: { $0.id == result.tab }), copy.forkedFrom != nil,
+                           copy.sessionId == result.session, result.info.preview != nil {
+                            copy.forkedFrom = nil
+                            self.scheduleSave()
+                        }
                         guard let tab = self.tabs.first(where: { $0.id == result.tab }),
                               tab.sessionId == result.session, result.info != tab.transcript else { continue }
                         tab.transcript = result.info
@@ -1381,6 +1434,7 @@ final class DeckStore: ObservableObject {
     func routeMessage(_ tab: SessionTab) -> Bool {
         guard Router.routes(model: tab.modelPick, effort: tab.effortPick), !tab.archived, let agent = tab.agent,
               tab.status == .idle, tab.claudePid != nil, tab.pendingDraft == nil, tab.firstPrompt == nil,
+              tab.forkedFrom == nil, // a copy not saved yet: stays on its original's model for now
               tab.terminal.atBottom, // scrolled back, the screen may show an earlier message box
               let text = InputBox.read(agent, tab.terminal.getTerminal()), !text.isEmpty,
               InputBox.resendable(text), InputBox.showsAll(agent, tab.terminal.getTerminal()) else { return false }

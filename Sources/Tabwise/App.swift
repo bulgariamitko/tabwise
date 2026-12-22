@@ -184,6 +184,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 self?.testMenu(steps.split(separator: ";").map(String.init))
             }
         }
+        if let how = ProcessInfo.processInfo.environment["TABWISE_TEST_CONTINUE"] { // test hook: "copy", or an agent to sum up in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+                guard let store = self?.store, let tab = store.selected ?? store.tabs.first else { return }
+                if let agent = Agent(rawValue: how) { store.continueFromSummary(tab, with: agent) } else { store.continueAsCopy(tab) }
+            }
+        }
         if ProcessInfo.processInfo.environment["TABWISE_TEST_SETTINGS"] != nil { // test hook: show Settings
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in self?.openSettings(nil) }
         }

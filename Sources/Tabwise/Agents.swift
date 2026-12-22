@@ -27,6 +27,9 @@ enum Agent: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    /// Can start a new session holding a full copy of a conversation.
+    var canFork: Bool { self != .antigravity }
+
     /// DeepSeek's launcher: your own `deepseek` command or alias when the shell has one (it picks the model and
     /// the Node.js exp-code needs), else exp-code itself on Experiential's DeepSeek model.
     static let deepseekLauncher = "_tabwise_deepseek() { if command -v deepseek >/dev/null 2>&1; then deepseek \"$@\"; "
@@ -37,7 +40,8 @@ enum Agent: String, Codable, CaseIterable, Identifiable {
 
     /// Start command for a non-Claude agent: resume `sessionId` if it has a saved conversation, or the folder's
     /// latest one with `continueLatest`.
-    func startCommand(sessionId: String?, cwd: String, continueLatest: Bool) -> String {
+    /// With `forkFrom` (and no saved conversation of its own yet) it starts in a copy of that conversation.
+    func startCommand(sessionId: String?, cwd: String, continueLatest: Bool, forkFrom: String? = nil) -> String {
         let q = ResumeCommand.shellQuote
         // When the disk doesn't answer in time, try to resume anyway (the agent says so if it can't).
         let saved = sessionId.flatMap { id in
@@ -47,12 +51,14 @@ enum Agent: String, Codable, CaseIterable, Identifiable {
         case .claude: return "claude" // built in SessionTab.start (flags, status line, mods)
         case .codex:
             if let saved { return "codex resume \(q(saved))" }
+            if let forkFrom { return "codex fork \(q(forkFrom))" }
             return continueLatest ? "codex resume --last" : "codex"
         case .antigravity:
             if let saved { return "agy --conversation \(q(saved))" }
             return continueLatest ? "agy --continue" : "agy"
         case .deepseek:
             if let saved { return "\(Self.deepseekLauncher) --session \(q(saved))" }
+            if let forkFrom { return "\(Self.deepseekLauncher) --fork \(q(forkFrom))" }
             return continueLatest ? "\(Self.deepseekLauncher) --continue" : Self.deepseekLauncher
         }
     }

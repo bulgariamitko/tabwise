@@ -298,6 +298,17 @@ struct Sidebar: View {
             Button("Shell") { store.newShell(in: tab.cwd) }
                 .keyboardShortcut("t", modifiers: [.command, .option])
         }
+        if let from = tab.agent, tab.sessionId != nil {
+            Menu("Continue in New Session") {
+                if from.canFork {
+                    Button("Full Copy of the Conversation") { store.continueAsCopy(tab) }
+                    Divider()
+                }
+                ForEach([from] + Agent.allCases.filter { $0 != from }) { agent in
+                    Button("Summary, in \(agent.name)") { store.continueFromSummary(tab, with: agent) }
+                }
+            }
+        }
         if let agent = tab.agent, !tab.archived {
             Menu(tab.queued.isEmpty ? "Messages" : "Messages (\(tab.queued.count) Queued)") { messagesMenu(for: tab, agent) }
             Menu("Session Settings") { settingsMenu(for: tab, agent) }

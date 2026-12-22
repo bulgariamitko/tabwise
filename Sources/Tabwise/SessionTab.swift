@@ -65,6 +65,8 @@ struct SavedTab: Codable {
     var effort: String?
     /// Messages to send at a set time (right-click → Schedule Message…).
     var scheduled: [ScheduledMessage]?
+    /// The conversation this one is a copy of, until the copy is saved under its own ID.
+    var forkedFrom: String?
 }
 
 /// A message to send to a session at a set time. When it's due it joins the session's queue, so it waits for
@@ -100,6 +102,11 @@ final class SessionTab: ObservableObject, Identifiable {
     @Published var routeNote: String?
     /// A message handed to the agent as it starts: the router restarted it on another model to send this.
     var firstPrompt: String?
+    /// A folder the agent may read as it starts (the record of an earlier conversation, see Handoff).
+    var handoffDir: String?
+    /// The tab starts in a copy of this conversation. Kept until the copy has been saved, so a restart before
+    /// then copies it again instead of starting empty.
+    var forkedFrom: String?
     /// You changed the tab's model while the agent was working: restart on it once the turn ends.
     var rerouteWhenIdle = false
     /// Codex / Antigravity were told to start a new conversation ("/new", "/clear") at this time. Which one the
@@ -206,6 +213,7 @@ final class SessionTab: ObservableObject, Identifiable {
         if queuePaused { queuePauseReason = "Tabwise restarted" }
         scheduled = saved.scheduled ?? []
         wasRunning = saved.running ?? false
+        forkedFrom = saved.forkedFrom
         tier = saved.tier.flatMap(Tier.init(rawValue:))
         modelPick = Pick(saved: saved.model)
         effortPick = Pick(saved: saved.effort)
@@ -218,7 +226,8 @@ final class SessionTab: ObservableObject, Identifiable {
                  lastActive: lastActive, extraArgs: extraArgs.isEmpty ? nil : extraArgs, draft: draft,
                  queued: queued.isEmpty ? nil : queued,
                  running: status.isActive || status == .shell ? true : nil, tier: tier?.rawValue,
-                 model: modelPick.saved, effort: effortPick.saved, scheduled: scheduled.isEmpty ? nil : scheduled)
+                 model: modelPick.saved, effort: effortPick.saved, scheduled: scheduled.isEmpty ? nil : scheduled,
+                 forkedFrom: forkedFrom)
     }
 
     var displayName: String {
@@ -243,6 +252,8 @@ final class SessionTab: ObservableObject, Identifiable {
         let routed = routedFlags
         let prompt = firstPrompt
         firstPrompt = nil
+        let readable = handoffDir
+        handoffDir = nil
         if isClaude {
             var flags = extraArgs.isEmpty ? DeckSettings.defaultArgs : extraArgs
             // The router's model and effort replace the ones in the tab's own flags.
@@ -266,12 +277,15 @@ final class SessionTab: ObservableObject, Identifiable {
             for path in Mods.toLoad() { parts += ["--plugin-dir", ResumeCommand.shellQuote(path)] }
             // Resume only if there's something to resume; an empty session starts fresh instead.
             if let sessionId, Registry.transcriptExists(sessionId) { parts += ["--resume", ResumeCommand.shellQuote(sessionId)] }
+            else if let forkedFrom { parts += ["--resume", ResumeCommand.shellQuote(forkedFrom), "--fork-session"] }
+            if let readable { parts += ["--add-dir", ResumeCommand.shellQuote(readable)] }
             if let prompt { parts += ["--", ResumeCommand.shellQuote(prompt)] }
             let claude = parts.joined(separator: " ")
             // Drop into a shell when claude exits so the tab stays usable.
             command = "\(claude); \(command)"
         } else if let agent {
-            var start = agent.startCommand(sessionId: sessionId, cwd: cwd, continueLatest: continueLatest)
+            var start = agent.startCommand(sessionId: sessionId, cwd: cwd, continueLatest: continueLatest, forkFrom: forkedFrom)
+            if agent == .antigravity, let readable { start += " --add-dir " + ResumeCommand.shellQuote(readable) }
             if let routed, !routed.isEmpty { start += " " + routed.map(ResumeCommand.shellQuote).joined(separator: " ") }
             if let extra = ProcessInfo.processInfo.environment["TABWISE_TEST_\(agent.rawValue.uppercased())_ARGS"] { start += " " + extra } // test hook
             // Claude's MCP servers for this folder (~/.claude.json is local; .mcp.json is read bounded).
