@@ -265,6 +265,7 @@ struct Sidebar: View {
             })
     }
 
+    /// Everyday actions at the top level, the rest grouped in submenus.
     @ViewBuilder
     private func menu(for tab: SessionTab) -> some View {
         if tab.archived {
@@ -274,7 +275,68 @@ struct Sidebar: View {
             Button(tab.pinned ? "Unpin" : "Pin to Top") { store.togglePin(tab) }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
         }
-        FolderColorMenu(colors: store.folderColors, path: tab.cwd)
+        Button("Rename…") { renameText = tab.customName ?? tab.displayName; renaming = tab }
+            .keyboardShortcut("e", modifiers: .command)
+        if let id = tab.sessionId {
+            Button(store.history.note(id) == nil ? "Add Note…" : "Edit Note…") {
+                noteText = store.history.note(id) ?? ""; notingSession = id
+            }
+            .keyboardShortcut("n", modifiers: [.command, .shift])
+        }
+        Menu("Color and Group") { organizeMenu(for: tab) }
+        Divider()
+        Menu("New Session in This Folder") {
+            Button("Same as This One") {
+                store.newSession(inFolderOf: tab.cwd, args: tab.extraArgs, agent: tab.agent ?? .claude)
+            }
+            .keyboardShortcut("t", modifiers: [.command, .control])
+            Divider()
+            ForEach(Agent.allCases) { agent in
+                Button(agent.name) { store.newSession(inFolderOf: tab.cwd, agent: agent) }
+            }
+            Divider()
+            Button("Shell") { store.newShell(in: tab.cwd) }
+                .keyboardShortcut("t", modifiers: [.command, .option])
+        }
+        if let agent = tab.agent, !tab.archived {
+            Menu(tab.queued.isEmpty ? "Messages" : "Messages (\(tab.queued.count) Queued)") { messagesMenu(for: tab, agent) }
+            Menu("Session Settings") { settingsMenu(for: tab, agent) }
+        }
+        if !tab.archived && tab.id != store.selectedID {
+            Button(store.splitID == tab.id ? "Close Split" : "Show Side by Side") {
+                store.splitID = store.splitID == tab.id ? nil : tab.id
+            }
+        }
+        Menu("More") {
+            Button("Reveal in Finder") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: tab.cwd) }
+                .keyboardShortcut("r", modifiers: [.command, .option])
+            if tab.sessionId != nil {
+                Button("Copy Session ID") { AppActions.copySessionID(tab) }
+                    .keyboardShortcut("c", modifiers: [.command, .option])
+            }
+            if !tab.archived {
+                Divider()
+                Button(tab.isAgent ? "Restart (resume conversation)" : "Restart") { tab.restart() }
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
+                Button("Put Other Tabs to Sleep") { store.sleepOthers() }
+                    .keyboardShortcut("s", modifiers: [.command, .option])
+            }
+        }
+        Divider()
+        if !tab.archived {
+            Button(tab.status == .notStarted ? "Wake Up" : "Put to Sleep (free memory)") {
+                AppActions.toggleSleep(tab, store: store)
+            }
+            .keyboardShortcut("s", modifiers: .command)
+            Button("Archive") { store.archive(tab) }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+        }
+        Button("Close Tab") { AppActions.close(tab, store: store) }
+            .keyboardShortcut("w", modifiers: .command)
+    }
+
+    @ViewBuilder
+    private func organizeMenu(for tab: SessionTab) -> some View {
         Menu("Color") {
             ForEach(TabColor.allCases) { c in
                 Button {
@@ -286,21 +348,7 @@ struct Sidebar: View {
             Divider()
             Button("No Color") { store.setColor(tab, nil) }.disabled(tab.color == nil)
         }
-        Button("Rename…") { renameText = tab.customName ?? tab.displayName; renaming = tab }
-            .keyboardShortcut("e", modifiers: .command)
-        if let id = tab.sessionId {
-            Button(store.history.note(id) == nil ? "Add Note…" : "Edit Note…") {
-                noteText = store.history.note(id) ?? ""; notingSession = id
-            }
-            .keyboardShortcut("n", modifiers: [.command, .shift])
-        }
-        if !tab.archived, [.idle, .working, .waiting].contains(tab.status), !store.prompts.prompts.isEmpty {
-            Menu("Send Prompt") {
-                ForEach(store.prompts.prompts) { p in
-                    Button(String(p.text.prefix(60))) { tab.terminal.insert(p.text, submit: true) }
-                }
-            }
-        }
+        FolderColorMenu(colors: store.folderColors, path: tab.cwd)
         Menu("Move to Group") {
             ForEach(store.knownGroups.filter { $0 != tab.groupKey }, id: \.self) { g in
                 Button(g) { store.setGroup(tab, g) }
@@ -311,85 +359,58 @@ struct Sidebar: View {
                 Button("By Folder (\(tab.folderName))") { store.setGroup(tab, nil) }
             }
         }
-        Divider()
-        Button("Start New Session in This Folder") {
-            store.newSession(inFolderOf: tab.cwd, args: tab.extraArgs, agent: tab.agent ?? .claude)
-        }
-        .keyboardShortcut("t", modifiers: [.command, .control])
-        Menu("Start New Session With") {
-            ForEach(Agent.allCases) { agent in
-                Button(agent.name) { store.newSession(inFolderOf: tab.cwd, agent: agent) }
+    }
+
+    @ViewBuilder
+    private func messagesMenu(for tab: SessionTab, _ agent: Agent) -> some View {
+        if [.idle, .working, .waiting].contains(tab.status), !store.prompts.prompts.isEmpty {
+            Menu("Send Prompt") {
+                ForEach(store.prompts.prompts) { p in
+                    Button(String(p.text.prefix(60))) { tab.terminal.insert(p.text, submit: true) }
+                }
             }
         }
-        Button("Open Shell in This Folder") { store.newShell(in: tab.cwd) }
-            .keyboardShortcut("t", modifiers: [.command, .option])
-        Button("Reveal in Finder") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: tab.cwd) }
-            .keyboardShortcut("r", modifiers: [.command, .option])
-        if let agent = tab.agent, !tab.archived {
-            Button(tab.sendWhenDone ? "Cancel Send When Done"
-                   : tab.queued.isEmpty ? "Send Draft When \(agent.name) Finishes" : "Queue Message (\(tab.queued.count) Waiting)") {
-                store.toggleSendWhenDone(tab)
-            }
-            .keyboardShortcut(.return, modifiers: .command)
-            Button(tab.scheduled.isEmpty ? "Schedule Message…" : "Scheduled Messages (\(tab.scheduled.count))…") {
-                TabWindows.schedule(tab, store: store)
-            }
-            if agent == .claude {
-                Toggle("Auto-allow What Auto Mode Blocks", isOn: Binding(
-                    get: { tab.autoAllow }, set: { tab.autoAllowOverride = $0 }))
-                Button("Auto-Allowed Commands…") { TabWindows.autoAllowed(tab) }
-            }
-            if !tab.queued.isEmpty {
-                Button("Edit Queued Messages…") { store.editQueue(tab) }
-                Button("Clear \(tab.queued.count) Queued Message\(tab.queued.count == 1 ? "" : "s")") { store.clearQueue(tab) }
-            }
+        Button(tab.sendWhenDone ? "Cancel Send When Done"
+               : tab.queued.isEmpty ? "Send Draft When \(agent.name) Finishes" : "Queue Message (\(tab.queued.count) Waiting)") {
+            store.toggleSendWhenDone(tab)
         }
-        if let id = tab.sessionId {
-            Button("Copy Session ID") { AppActions.copySessionID(tab) }
-                .keyboardShortcut("c", modifiers: [.command, .option])
+        .keyboardShortcut(.return, modifiers: .command)
+        Button(tab.scheduled.isEmpty ? "Schedule Message…" : "Scheduled Messages (\(tab.scheduled.count))…") {
+            TabWindows.schedule(tab, store: store)
         }
-        if !tab.archived && tab.id != store.selectedID {
-            Button(store.splitID == tab.id ? "Close Split" : "Show Side by Side") {
-                store.splitID = store.splitID == tab.id ? nil : tab.id
-            }
+        if !tab.queued.isEmpty {
+            Divider()
+            Button("Edit Queued Messages…") { store.editQueue(tab) }
+            Button("Clear \(tab.queued.count) Queued Message\(tab.queued.count == 1 ? "" : "s")") { store.clearQueue(tab) }
         }
-        if tab.isAgent, !tab.archived {
-            // This session's model and effort: automatic, or what you set here.
-            ForEach([true, false], id: \.self) { isModel in
-                Menu(isModel ? "Model" : "Effort") {
-                    let groups = PickMenu.groups(tab, model: isModel)
-                    ForEach(groups.indices, id: \.self) { g in
-                        if g > 0 { Divider() }
-                        ForEach(groups[g]) { row in
-                            if row.pick == nil {
-                                Button(row.title) { PickMenu.choose(row, tab, model: isModel, store: store) }
-                            } else {
-                                Toggle(row.title, isOn: Binding(get: { row.on }, set: { _ in
-                                    PickMenu.choose(row, tab, model: isModel, store: store)
-                                }))
-                            }
+    }
+
+    @ViewBuilder
+    private func settingsMenu(for tab: SessionTab, _ agent: Agent) -> some View {
+        // This session's model and effort: automatic, or what you set here.
+        ForEach([true, false], id: \.self) { isModel in
+            Menu(isModel ? "Model" : "Effort") {
+                let groups = PickMenu.groups(tab, model: isModel)
+                ForEach(groups.indices, id: \.self) { g in
+                    if g > 0 { Divider() }
+                    ForEach(groups[g]) { row in
+                        if row.pick == nil {
+                            Button(row.title) { PickMenu.choose(row, tab, model: isModel, store: store) }
+                        } else {
+                            Toggle(row.title, isOn: Binding(get: { row.on }, set: { _ in
+                                PickMenu.choose(row, tab, model: isModel, store: store)
+                            }))
                         }
                     }
                 }
             }
         }
-        if !tab.archived {
-            Button(tab.isAgent ? "Restart (resume conversation)" : "Restart") { tab.restart() }
-                .keyboardShortcut("r", modifiers: [.command, .shift])
+        if agent == .claude {
             Divider()
-            Button(tab.status == .notStarted ? "Wake Up" : "Put to Sleep (free memory)") {
-                AppActions.toggleSleep(tab, store: store)
-            }
-            .keyboardShortcut("s", modifiers: .command)
-            Button("Put Other Tabs to Sleep") { store.sleepOthers() }
-                .keyboardShortcut("s", modifiers: [.command, .option])
-            Button("Archive") { store.archive(tab) }
-                .keyboardShortcut("a", modifiers: [.command, .shift])
-        } else {
-            Divider()
+            Toggle("Auto-allow What Auto Mode Blocks", isOn: Binding(
+                get: { tab.autoAllow }, set: { tab.autoAllowOverride = $0 }))
+            Button("Auto-Allowed Commands…") { TabWindows.autoAllowed(tab) }
         }
-        Button("Close Tab") { AppActions.close(tab, store: store) }
-            .keyboardShortcut("w", modifiers: .command)
     }
 }
 
@@ -686,7 +707,7 @@ struct TabMeta: View {
                         .foregroundStyle(.secondary)
                         .help((automatic ? "Chosen automatically for this session." : "Set by you for this session.")
                               + (tab.routeNote.map { "\n\($0)" } ?? "")
-                              + "\nRight-click the tab → Model or Effort to change it.")
+                              + "\nRight-click the tab → Session Settings → Model or Effort to change it.")
                 }
                 if !tab.queued.isEmpty {
                     Label("\(tab.queued.count) queued" + (tab.queuePaused ? ", paused" : ""), systemImage: "tray.full")

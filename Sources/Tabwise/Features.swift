@@ -241,7 +241,7 @@ struct SettingsView: View {
                 .onChange(of: router.effort) { _, _ in store.routerChanged() }
             Text("Tabwise reads each message you send and judges the job. A new conversation starts on the model that fits its first message. After that it moves up when the work clearly gets harder. It moves down while the conversation is still short, or after an hour's pause, when the agent would re-read the conversation at full price on any model. A switch restarts the agent on the other model and resumes the conversation, which takes a few seconds.")
                 .font(.caption).foregroundStyle(.secondary)
-            Text("To choose yourself: right-click a session → Model or Effort and set them for that session only; the other sessions stay automatic. You can also write \"use Fable\" or \"use a cheaper model\" in a message.")
+            Text("To choose yourself: right-click a session → Session Settings → Model or Effort and set them for that session only; the other sessions stay automatic. You can also write \"use Fable\" or \"use a cheaper model\" in a message.")
                 .font(.caption).foregroundStyle(.secondary)
             if router.model || router.effort {
                 Picker("Agent", selection: $routerAgent) {
@@ -322,7 +322,7 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("Auto-allow what auto mode blocks", isOn: $autoAllow)
                     .onChange(of: autoAllow) { _, v in DeckSettings.autoAllow = v }
-                Text("When auto mode's safety check blocks a command, Claude goes on instead of asking \"Auto mode blocked … Allow it?\" (the ask-on-deny mod). For every session; right-click a tab to change it for that one, or to see what was let through (Auto-Allowed Commands…). Applies to running sessions started in Tabwise 0.1.24 or later.")
+                Text("When auto mode's safety check blocks a command, Claude goes on instead of asking \"Auto mode blocked … Allow it?\" (the ask-on-deny mod). For every session; right-click a tab → Session Settings to change it for that one, or to see what was let through (Auto-Allowed Commands…). Applies to running sessions started in Tabwise 0.1.24 or later.")
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("Also answer Yes when a command deletes files", isOn: $autoAllowRemovals)
                     .onChange(of: autoAllowRemovals) { _, v in DeckSettings.autoAllowRemovals = v }
@@ -430,7 +430,7 @@ struct SettingsView: View {
                         .onSubmit(addPrompt)
                     Button("Add", action: addPrompt)
                 }
-                Text("⌃⌘1…⌃⌘9 types a prompt into the current session (press Return to send). Right-click a tab → Send Prompt sends it right away.")
+                Text("⌃⌘1…⌃⌘9 types a prompt into the current session (press Return to send). Right-click a tab → Messages → Send Prompt sends it right away.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

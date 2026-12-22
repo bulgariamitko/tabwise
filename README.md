@@ -13,7 +13,7 @@ move to a new Mac.
 
 **Sessions**
 - Every session is a tab: **working**, **waiting for you**, or **idle**, with notifications and a Dock badge when one finishes or needs input. <kbd>⌘J</kbd> jumps to the one that has waited longest.
-- **Claude Code, Codex and Antigravity** side by side: pick the agent when you start a session, or right-click a tab → Start New Session With. Codex and Antigravity tabs get the MCP servers Claude Code has for their folder (Settings → Share Claude's MCP servers).
+- **Claude Code, Codex and Antigravity** side by side: pick the agent when you start a session, or right-click a tab → New Session in This Folder. Codex and Antigravity tabs get the MCP servers Claude Code has for their folder (Settings → Share Claude's MCP servers).
 - **Open Folder** (<kbd>⌘T</kbd>): pick a folder and Tabwise continues its last conversation, or untick the box to start a new one. Or right-click a folder in Finder → Quick Actions (or Services) → New / Continue Tabwise Session Here.
 - **Import** the sessions you already have running in Terminal (offered the first time you open Tabwise, and any time from File → Import Sessions… <kbd>⇧⌘I</kbd>), or **resume** any session by pasting `claude --resume <id>` (File → Resume Session… <kbd>⌘R</kbd>; flags are kept).
 - Sorted by the session you last used, **grouped by folder** in collapsible groups that still show what's working inside, or **dragged into your own order**. The ⚡ button shows only active sessions. Every folder gets its own color.
@@ -22,14 +22,14 @@ move to a new Mac.
 
 **Messages**
 - **Queue messages while the agent works** (Claude Code, Codex, Antigravity, DeepSeek): type a message and press <kbd>⌘↩</kbd>, and it waits for the current turn to finish instead of cutting in. Press it again for each new message to stack as many as you like; they go out one by one, each after the previous reply. Tabwise restores unsent drafts across restarts. When it cannot reconstruct a paste or image, the message waits in the input box. Click "N queued" on the tab to edit, reorder or remove them before they're sent; hover it to see what the queue is waiting for.
-- **Schedule a message**: right-click a session → Schedule Message… to send it at a set time (it waits for a turn in progress, and wakes a sleeping session).
+- **Schedule a message**: right-click a session → Messages → Schedule Message… to send it at a set time (it waits for a turn in progress, and wakes a sleeping session).
 - **See what you pasted**: click a `[Pasted text #1 +14 lines]` or `[Image #1]` in a session to open the full text or the picture in its own window, with a Copy button. Works for messages you sent long ago too.
 - **Saved prompts** (<kbd>⌃⌘1</kbd>…<kbd>⌃⌘9</kbd>) and sending one prompt to several sessions.
 
 **Models and permissions**
 - **Model router** (off by default; Settings → Model Router): Tabwise reads the message you send and **puts the job on the model that fits it**: a light model for questions and chores, your everyday model for normal work, the strongest one for design, hard bugs and big changes. It works for Claude Code, Codex and Antigravity, and you choose the model and effort for each level. It switches **only when that pays off** (at a conversation's first message, up when the work clearly gets harder, down while the conversation is still short or after an hour's pause), because a switch makes the agent re-read the whole conversation at full price.
-- **Each session can have its own model and effort**: right-click it → Model or Effort to set them by hand, and leave the others automatic. This works with the router off too. Or just write "use Fable" or "use a cheaper model" in a message.
-- **Auto-allow what auto mode blocks** (Claude Code, on by default): when auto mode's safety check blocks a command, Claude goes ahead instead of asking "Auto mode blocked … Allow it?". Answering Yes to Claude Code's "Dangerous rm operation" questions is a separate switch, off by default. Turn auto-allow off for every session in Settings → Sessions, or for one session from its tab's right-click menu; Auto-Allowed Commands… in that menu lists what was let through.
+- **Each session can have its own model and effort**: right-click it → Session Settings → Model or Effort to set them by hand, and leave the others automatic. This works with the router off too. Or just write "use Fable" or "use a cheaper model" in a message.
+- **Auto-allow what auto mode blocks** (Claude Code, on by default): when auto mode's safety check blocks a command, Claude goes ahead instead of asking "Auto mode blocked … Allow it?". Answering Yes to Claude Code's "Dangerous rm operation" questions is a separate switch, off by default. Turn auto-allow off for every session in Settings → Sessions, or for one session from its tab's right-click menu → Session Settings; Auto-Allowed Commands… in that menu lists what was let through.
 
 **Mods** (Settings → Mods; each can be switched off)
 - Claude Code plugins that ship with Tabwise and load into every session it starts.
