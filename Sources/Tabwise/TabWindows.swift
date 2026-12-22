@@ -26,6 +26,10 @@ enum TabWindows {
              ScheduleView(tab: tab, store: store))
     }
 
+    static func computers(_ store: DeckStore) {
+        show("computers", title: "Computers", size: NSSize(width: 560, height: 560), ComputersView(store: store))
+    }
+
     static func autoAllowed(_ tab: SessionTab) {
         show("allowed-\(tab.id)", title: "Auto-Allowed Commands — \(tab.displayName)", size: NSSize(width: 640, height: 420),
              AutoAllowedView(tab: tab))

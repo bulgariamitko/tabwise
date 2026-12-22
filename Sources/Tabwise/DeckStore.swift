@@ -44,6 +44,11 @@ final class DeckStore: ObservableObject {
     let prompts = PromptLibrary()
     let folderColors = FolderColors()
     let backup = BackupManager()
+    /// Your other computers, and answering them.
+    let computers = ComputerStore()
+    private lazy var live = LiveServer(store: self)
+    /// Sessions on their way here from another computer, and how far along.
+    @Published var bringing: [UUID: String] = [:]
     private var backupWatch: Any?
     private var colorsWatch: Any?
     @Published var showSwitcher = false
@@ -203,8 +208,16 @@ final class DeckStore: ObservableObject {
     var asleepTabs: [SessionTab] { unpinned { $0.status == .notStarted } }
 
     private func unpinned(_ include: (SessionTab) -> Bool) -> [SessionTab] {
-        let rest = tabs.filter { !$0.pinned && !$0.archived && shown($0) && include($0) }
+        let rest = tabs.filter { !$0.pinned && !$0.archived && shown($0) && include($0) && !isUnderComputer($0) }
         return manualOrder ? rest : rest.sorted { $0.lastActive > $1.lastActive }
+    }
+
+    /// Shown under its computer in the sidebar (unless pinned, or that computer was removed).
+    private func isUnderComputer(_ tab: SessionTab) -> Bool { tab.remote.map { computers.computer($0.computer) != nil } ?? false }
+
+    /// The sessions of another computer that are open here.
+    func views(of computer: UUID) -> [SessionTab] {
+        tabs.filter { $0.remote?.computer == computer && !$0.pinned && !$0.archived }.sorted { $0.lastActive > $1.lastActive }
     }
 
     /// Recent tabs grouped by project; the group you worked in most recently (or placed highest) comes first.
@@ -227,7 +240,7 @@ final class DeckStore: ObservableObject {
 
     /// Sidebar order of everything that isn't archived (what ⌘1…⌘9 and next/previous follow).
     var ordered: [SessionTab] {
-        pinnedTabs + (layout == .projects ? projectGroups.flatMap(\.tabs) : recentTabs) + asleepTabs
+        pinnedTabs + computers.computers.flatMap { views(of: $0.id) } + (layout == .projects ? projectGroups.flatMap(\.tabs) : recentTabs) + asleepTabs
     }
 
     var knownGroups: [String] {
@@ -245,6 +258,8 @@ final class DeckStore: ObservableObject {
         SessionTab.onReturn = { [weak self] tab in self?.returnPressed(tab) ?? false }
         DropTerminalView.knowsSession = { [weak self] id in self?.sessionLink(id) != nil }
         DropTerminalView.openSession = { [weak self] id in self?.openSessionLink(id) }
+        computers.launch()
+        live.start()
         let restored = load()
         if let data = try? Data(contentsOf: Self.closedURL),
            let closed = try? Self.decoder.decode([SavedTab].self, from: data) {
@@ -423,6 +438,28 @@ final class DeckStore: ObservableObject {
             if start { tab.start() } else { tab.status = .notStarted }
         }
         if select { selectedID = tab.id }
+        scheduleSave()
+    }
+
+    /// For ComputerStore's side of the store: a tab for a session that comes from, or runs on, another computer.
+    func insert(_ tab: SessionTab, select: Bool = true) { add(tab, select: select) }
+
+    /// `new` takes the place of `old`, which is already stopped and goes on elsewhere (so it isn't "recently closed").
+    func replace(_ old: SessionTab, with new: SessionTab) {
+        let selected = selectedID == old.id, split = splitID == old.id
+        if let i = tabs.firstIndex(where: { $0.id == old.id }) { tabs[i] = new } else { tabs.append(new) }
+        old.terminate()
+        new.start()
+        if split { splitID = new.id }
+        if selected { selectedID = new.id }
+        scheduleSave()
+    }
+
+    func discard(_ tab: SessionTab) {
+        tab.terminate()
+        tabs.removeAll { $0.id == tab.id }
+        if splitID == tab.id { splitID = nil }
+        if selectedID == tab.id { selectedID = ordered.first?.id }
         scheduleSave()
     }
 
@@ -920,6 +957,13 @@ final class DeckStore: ObservableObject {
         for tab in tabs {
             sendScheduledIfDue(tab)
             let previous = tab.status
+            if let remote = tab.remote {
+                pollRemote(tab, remote)
+                if tab.status != previous { statusChanged = true }
+                let finished = previous == .working && (tab.status == .idle || tab.status == .waiting)
+                if finished || (previous != .waiting && tab.status == .waiting) { attention(tab, appActive) }
+                continue
+            }
             if tab.status == .exited || tab.status == .notStarted || tab.archived {
                 if tab.sendWhenDone { tab.sendWhenDone = false }
                 if !tab.queued.isEmpty, !tab.queuePaused {
@@ -957,17 +1001,12 @@ final class DeckStore: ObservableObject {
             if tab.sendWhenDone { sendDraftIfDone(tab) } else if !tab.queued.isEmpty { sendQueuedIfDone(tab) }
             let finished = previous == .working && (tab.status == .idle || tab.status == .waiting)
             let nowWaiting = previous != .waiting && tab.status == .waiting
-            if finished || nowWaiting, !(appActive && tab.id == selectedID) {
-                if !tab.needsAttention { tab.attentionSince = Date() }
-                tab.needsAttention = true
-                notify(tab, waiting: tab.status == .waiting)
-                updateBadge()
-            }
+            if finished || nowWaiting { attention(tab, appActive) }
         }
         if statusChanged { objectWillChange.send() } // also refreshes group headers and counts
         let awake: Bool
         switch DeckSettings.keepAwake {
-        case .working: awake = liveTabs.contains { $0.status == .working }
+        case .working: awake = liveTabs.contains { $0.status == .working && $0.remote == nil }
         case .open: awake = liveTabs.contains { $0.claudePid != nil }
         case .never: awake = false
         }
@@ -980,10 +1019,20 @@ final class DeckStore: ObservableObject {
         if tick % 2 == 0 { scanDrafts() }
         if tick % 60 == 45 { backup.backupAppData(tabCount: tabs.count) }
         if tick % 3600 == 120 { backupConversationsNow() } // hourly (first run 2 min after launch)
+        live.poll()
         onPolled?()
         ActiveSession.publish(self) // picks up new session ids (resume, /clear) and closed tabs
         // Cheap: only touches the disk when something actually changed.
         save()
+    }
+
+    /// It finished or needs you, and you're not looking at it.
+    private func attention(_ tab: SessionTab, _ appActive: Bool) {
+        guard !(appActive && tab.id == selectedID) else { return }
+        if !tab.needsAttention { tab.attentionSince = Date() }
+        tab.needsAttention = true
+        notify(tab, waiting: tab.status == .waiting)
+        updateBadge()
     }
 
     /// Codex / Antigravity: running while their process is in the tab; working or needs-you from the screen; the
@@ -1092,7 +1141,7 @@ final class DeckStore: ObservableObject {
     private func refreshMonitors(git: Bool) {
         guard !monitorsBusy, Demo.tabs == nil else { return }
         monitorsBusy = true
-        let live = liveTabs
+        let live = liveTabs.filter { $0.remote == nil }
         let pids = live.map { ($0.id, $0.claudePid ?? $0.shellPid) }
         let folders = git ? Array(Set(live.map(\.cwd))) : []
         DispatchQueue.global(qos: .utility).async {
@@ -1518,7 +1567,7 @@ final class DeckStore: ObservableObject {
         let days = DeckSettings.autoArchiveDays
         guard days > 0 else { return }
         let cutoff = Date().addingTimeInterval(-Double(days) * 86400)
-        for tab in liveTabs where tab.isAgent && !tab.pinned && tab.id != selectedID
+        for tab in liveTabs where tab.isAgent && tab.remote == nil && !tab.pinned && tab.id != selectedID
             && tab.status == .idle && tab.lastActive > .distantPast && tab.lastActive < cutoff {
             archive(tab)
         }
@@ -1630,5 +1679,6 @@ final class DeckStore: ObservableObject {
         shuttingDown = true
         backup.backupAppData(tabCount: tabs.count)
         for tab in tabs { tab.terminate() }
+        computers.shutdown()
     }
 }

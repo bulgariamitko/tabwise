@@ -51,6 +51,8 @@ struct ContentView: View {
 
 struct Sidebar: View {
     @ObservedObject var store: DeckStore
+    @ObservedObject var computers: ComputerStore
+    init(store: DeckStore) { self.store = store; computers = store.computers }
     @State private var renaming: SessionTab?
     @State private var renameText = ""
     @State private var regrouping: SessionTab?
@@ -140,6 +142,9 @@ struct Sidebar: View {
                 } header: {
                     SectionHeader(title: "Pinned (\(pinned.count))", icon: "pin.fill", expanded: $pinnedExpanded)
                 }
+            }
+            ForEach(computers.computers) { c in
+                ComputerSection(store: store, computer: c) { tab in row(tab, ordered) }
             }
             if store.layout == .projects {
                 ForEach(groups, id: \.key) { group in
@@ -268,6 +273,29 @@ struct Sidebar: View {
     /// Everyday actions at the top level, the rest grouped in submenus.
     @ViewBuilder
     private func menu(for tab: SessionTab) -> some View {
+        if let remote = tab.remote { remoteMenu(for: tab, remote) } else { localMenu(for: tab) }
+    }
+
+    /// A tab that shows a session on another computer.
+    @ViewBuilder
+    private func remoteMenu(for tab: SessionTab, _ remote: RemoteRef) -> some View {
+        let name = tab.remoteName ?? "the Other Computer"
+        if let c = store.computers.computer(remote.computer), let s = store.computers.session(remote) {
+            Button("Bring Back to This Mac") { Task { await store.bring(s, from: c) } }
+                .disabled(tab.moving != nil || s.agent != Agent.claude.rawValue || s.sessionId == nil)
+        }
+        Button("Reconnect") { store.computers.reconnect(remote.computer); tab.restart() }
+        Divider()
+        Button(tab.pinned ? "Unpin" : "Pin to Top") { store.togglePin(tab) }
+        Button("Rename…") { renameText = tab.customName ?? tab.displayName; renaming = tab }
+        Menu("Color and Group") { organizeMenu(for: tab) }
+        Divider()
+        Button("Close Tab (Keeps Running on \(name))") { AppActions.close(tab, store: store) }
+            .keyboardShortcut("w", modifiers: .command)
+    }
+
+    @ViewBuilder
+    private func localMenu(for tab: SessionTab) -> some View {
         if tab.archived {
             Button("Unarchive and Resume") { store.unarchive(tab) }
             Divider()
@@ -307,6 +335,15 @@ struct Sidebar: View {
                 ForEach([from] + Agent.allCases.filter { $0 != from }) { agent in
                     Button("Summary, in \(agent.name)") { store.continueFromSummary(tab, with: agent) }
                 }
+            }
+        }
+        if tab.agent == .claude, tab.sessionId != nil {
+            Menu("Send to Computer") {
+                ForEach(store.computers.computers) { c in
+                    Button(c.name) { Task { await store.send(tab, to: c) } }.disabled(tab.moving != nil)
+                }
+                Divider()
+                Button("Add Computer…") { TabWindows.computers(store) }
             }
         }
         if let agent = tab.agent, !tab.archived {
@@ -483,6 +520,12 @@ struct TabRow: View {
                     }
                 }
                 if let note { NoteLabel(note: note) }
+                if let moving = tab.moving {
+                    Text(moving).font(.caption).foregroundStyle(.orange)
+                } else if tab.remote != nil {
+                    Label((tab.remoteName ?? "Another computer") + (tab.remoteNote.map { " · " + $0 } ?? ""), systemImage: "desktopcomputer")
+                        .font(.caption).foregroundStyle(tab.remoteNote == nil ? Color.accentColor : .orange).lineLimit(2)
+                }
                 HStack(spacing: 4) {
                     if let agent = tab.agent, agent != .claude { AgentBadge(agent: agent) }
                     FolderLabel(text: FolderColors.shortPath(tab.cwd), color: folderColor).help(tab.shortPath)

@@ -93,7 +93,7 @@ enum AppActions {
     /// ⌘S: sleep a running tab (asking first if Claude is mid-reply), or wake a sleeping one.
     static func toggleSleep(_ tab: SessionTab, store: DeckStore) {
         if tab.status == .notStarted { store.wake(tab); return }
-        if tab.status == .working {
+        if tab.status == .working, tab.remote == nil {
             let alert = NSAlert()
             alert.messageText = "Put “\(tab.displayName)” to sleep?"
             alert.informativeText = "\(tab.agent?.name ?? "Claude") is still working in this tab; its current reply will be interrupted. Everything up to now is kept, and waking the tab resumes the conversation."
@@ -111,6 +111,8 @@ enum AppActions {
     }
 
     static func close(_ tab: SessionTab, store: DeckStore) {
+        // Closing a view stops nothing: the session goes on, on its own computer.
+        if tab.remote != nil, !tab.pinned { store.close(tab); return }
         if tab.pinned && !tab.archived {
             // Closing takes the tab out of Pinned; sleeping keeps it there and frees the same memory.
             let asleep = tab.status == .notStarted
@@ -190,6 +192,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 if let agent = Agent(rawValue: how) { store.continueFromSummary(tab, with: agent) } else { store.continueAsCopy(tab) }
             }
         }
+        if let seconds = ProcessInfo.processInfo.environment["TABWISE_TEST_MOVE"].flatMap(Double.init) { // test hook: send the first tab, bring it back
+            func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+            func dump(_ label: String) {
+                for t in store.tabs {
+                    log("\(label) tab=\(t.displayName) status=\(t.status.label) remote=\(t.remote != nil) note=\(t.remoteNote ?? "-") cwd=\(t.cwd) grid=\(t.terminal.getTerminal().cols)x\(t.terminal.getTerminal().rows)")
+                    log(AgentScreen.lines(t.terminal.getTerminal()).joined(separator: "\n"))
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+                guard let store = self?.store, let tab = store.tabs.first, let c = store.computers.computers.first else { return }
+                Task {
+                    log("links \(store.computers.links)")
+                    dump("before")
+                    await store.send(tab, to: c)
+                    try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+                    dump("sent")
+                    if let say = ProcessInfo.processInfo.environment["TABWISE_TEST_MOVE_SAY"], let t = store.tabs.first(where: { $0.remote != nil }), t.status == .idle {
+                        t.terminal.insert(say, submit: true)
+                        try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+                        dump("said")
+                    }
+                    if let t = store.tabs.first(where: { $0.remote != nil }), let r = t.remote, let s = store.computers.session(r) {
+                        await store.bring(s, from: c)
+                        try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+                        dump("back")
+                    } else { log("no remote session to bring") }
+                    log("DONE")
+                }
+            }
+        }
         if ProcessInfo.processInfo.environment["TABWISE_TEST_SETTINGS"] != nil { // test hook: show Settings
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in self?.openSettings(nil) }
         }
@@ -219,7 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applicationDidResignActive(_ notification: Notification) { ActiveSession.publish(store) }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let working = store.tabs.filter { $0.status == .working }
+        let working = store.tabs.filter { $0.status == .working && $0.remote == nil }
         // Never block a restart, shutdown or logout with a dialog; everything is saved either way.
         let systemQuit = NSAppleEventManager.shared().currentAppleEvent?
             .attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) != nil
@@ -691,6 +723,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 @main
 struct Main {
     static func main() {
+        // Another computer's Tabwise, over SSH: no window, see LiveCLI.
+        if CommandLine.arguments.dropFirst().first == "--live" { LiveCLI.run(Array(CommandLine.arguments.dropFirst(2))) }
         Migration.run() // before anything reads settings or saved tabs
         let app = NSApplication.shared
         let delegate = MainActor.assumeIsolated { AppDelegate() }

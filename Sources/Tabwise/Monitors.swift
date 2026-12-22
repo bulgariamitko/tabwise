@@ -18,8 +18,9 @@ struct GitInfo: Equatable {
 
     /// `git status --porcelain -b` for a folder, or nil if it isn't a repository.
     static func read(_ cwd: String) -> GitInfo? {
+        guard let git = RepoSync.git else { return nil }
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        p.executableURL = URL(fileURLWithPath: git)
         p.arguments = ["-C", cwd, "--no-optional-locks", "status", "--porcelain=v1", "-b", "--untracked-files=normal"]
         let out = Pipe()
         p.standardOutput = out

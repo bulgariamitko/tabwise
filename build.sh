@@ -94,6 +94,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
       <key>NSRequiredContext</key><dict/>
     </dict>
   </array>
+  <key>TabwiseLive</key><integer>1</integer>
   <key>SUFeedURL</key><string>https://github.com/bulgariamitko/tabwise/releases/latest/download/appcast.xml</string>
   <key>SUPublicEDKey</key><string>Bssoy3sPcGjJ4B5GJsbgfv1ylCjUXk/m6cubgoc1Sws=</string>
   <key>SUEnableAutomaticChecks</key><true/>

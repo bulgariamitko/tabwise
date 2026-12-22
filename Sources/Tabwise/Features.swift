@@ -403,6 +403,11 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            Section("Computers") {
+                LabeledContent("Sessions on your other Macs") { Button("Manage Computers…") { TabWindows.computers(store) } }
+                Text("Connect your other Macs over SSH (for example through Tailscale), see their sessions live in the sidebar, send a session there and bring it back.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Power") {
                 Picker("Keep Mac awake", selection: $keepAwake) {
                     Text("While a session is working").tag(DeckSettings.KeepAwakeMode.working)

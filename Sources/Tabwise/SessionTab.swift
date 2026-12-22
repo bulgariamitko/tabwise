@@ -67,6 +67,8 @@ struct SavedTab: Codable {
     var scheduled: [ScheduledMessage]?
     /// The conversation this one is a copy of, until the copy is saved under its own ID.
     var forkedFrom: String?
+    /// The session runs on another computer and this tab is a live view of it.
+    var remote: RemoteRef?
 }
 
 /// A message to send to a session at a set time. When it's due it joins the session's queue, so it waits for
@@ -107,6 +109,13 @@ final class SessionTab: ObservableObject, Identifiable {
     /// The tab starts in a copy of this conversation. Kept until the copy has been saved, so a restart before
     /// then copies it again instead of starting empty.
     var forkedFrom: String?
+    /// The session runs on another computer; this tab shows it live over SSH.
+    var remote: RemoteRef? { didSet { setUpRemote() } }
+    @Published var remoteName: String?
+    /// Why the view has no picture right now ("Reconnecting…").
+    @Published var remoteNote: String?
+    /// What's being done while the session moves to or from another computer.
+    @Published var moving: String?
     /// You changed the tab's model while the agent was working: restart on it once the turn ends.
     var rerouteWhenIdle = false
     /// Codex / Antigravity were told to start a new conversation ("/new", "/clear") at this time. Which one the
@@ -214,6 +223,8 @@ final class SessionTab: ObservableObject, Identifiable {
         scheduled = saved.scheduled ?? []
         wasRunning = saved.running ?? false
         forkedFrom = saved.forkedFrom
+        remote = saved.remote
+        setUpRemote()
         tier = saved.tier.flatMap(Tier.init(rawValue:))
         modelPick = Pick(saved: saved.model)
         effortPick = Pick(saved: saved.effort)
@@ -227,11 +238,12 @@ final class SessionTab: ObservableObject, Identifiable {
                  queued: queued.isEmpty ? nil : queued,
                  running: status.isActive || status == .shell ? true : nil, tier: tier?.rawValue,
                  model: modelPick.saved, effort: effortPick.saved, scheduled: scheduled.isEmpty ? nil : scheduled,
-                 forkedFrom: forkedFrom)
+                 forkedFrom: forkedFrom, remote: remote)
     }
 
     var displayName: String {
         if let customName, !customName.isEmpty { return customName }
+        if remote != nil, let registryName { return registryName }
         if let t = transcript.title, !t.isEmpty { return t }
         let runningAgent = isAgent || registryName != nil
         if runningAgent, let t = terminalTitle, !t.isEmpty, t != "Claude Code" { return t }
@@ -244,8 +256,56 @@ final class SessionTab: ObservableObject, Identifiable {
     /// Sidebar section this tab lives in.
     var groupKey: String { group ?? folderName }
 
+    private func setUpRemote() {
+        guard let remote else { terminal.upload = nil; return }
+        remoteName = ComputerStore.current?.computer(remote.computer)?.name
+        terminal.upload = { paths, done in
+            guard let c = ComputerStore.current?.computer(remote.computer) else { done([]); return }
+            Task { @MainActor in
+                var there: [String] = []
+                for path in paths {
+                    let name = (path as NSString).lastPathComponent
+                    let r = await c.run(c.live("put", Live.Request(op: "put", name: name)), feed: { out in
+                        guard let file = FileHandle(forReadingAtPath: path) else { return "The file couldn't be read." }
+                        while let data = try? file.read(upToCount: 1 << 20), !data.isEmpty {
+                            if (try? out.write(contentsOf: data)) == nil { return "The connection broke." }
+                        }
+                        return nil
+                    })
+                    let text = String(decoding: r.out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if r.ok, !text.isEmpty { there.append(text) }
+                }
+                done(there.count == paths.count ? there : [])
+            }
+        }
+    }
+
+    /// Shows the session that runs on another computer.
+    private func startRemote(_ remote: RemoteRef) {
+        startedAt = Date()
+        status = .starting
+        guard let c = ComputerStore.current?.computer(remote.computer) else { status = .exited; return }
+        remoteName = c.name
+        terminal.startProcess(executable: "/usr/bin/ssh", args: c.ssh(tty: true, c.live("attach", Live.Request(op: "attach", tab: remote.tab))),
+                              environment: Self.environment(), currentDirectory: NSHomeDirectory())
+        shellPid = terminal.process.shellPid
+    }
+
+    /// Waits until these processes are gone (true), asking once more politely; false after ten seconds.
+    static func gone(_ pids: [pid_t]) async -> Bool {
+        for step in 0..<100 {
+            let left = pids.filter { $0 > 0 && kill($0, 0) == 0 }
+            if left.isEmpty { return true }
+            if step == 50 { left.forEach { kill($0, SIGTERM) } }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return false
+    }
+
     func start() {
         startGeneration += 1
+        terminal.forgetOutput()
+        if let remote { startRemote(remote); return }
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
         var command = "exec \(shell) -l"
         var extraEnv: [String: String] = [:]
@@ -487,8 +547,8 @@ final class SessionTab: ObservableObject, Identifiable {
 
     fileprivate func processEnded() {
         guard !archived, status != .notStarted else { return } // put to sleep on purpose
-        status = .exited
         shellPid = 0
+        status = remote == nil ? .exited : .starting // a view reconnects (DeckStore.pollRemote)
     }
 }
 

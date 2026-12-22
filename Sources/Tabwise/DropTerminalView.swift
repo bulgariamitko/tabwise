@@ -143,6 +143,7 @@ final class DropTerminalView: LocalProcessTerminalView {
         linkHighlightMode = .hover
         _ = Self.deleteWordMonitor
         _ = Self.returnMonitor
+        _ = Self.ownerMonitor
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -281,6 +282,7 @@ final class DropTerminalView: LocalProcessTerminalView {
     private var pointing = false
 
     override func mouseDown(with event: NSEvent) {
+        takeBack()
         let plain = event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
         clickStart = plain && event.clickCount == 1 ? convert(event.locationInWindow, from: nil) : nil
         super.mouseDown(with: event)
@@ -350,6 +352,7 @@ final class DropTerminalView: LocalProcessTerminalView {
     /// repaint the whole visible screen, which is cheap at most once per burst.
     override func dataReceived(slice: ArraySlice<UInt8>) {
         super.dataReceived(slice: slice)
+        record(slice)
         guard !repaintScheduled, !isHidden else { return }
         repaintScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
@@ -379,8 +382,7 @@ final class DropTerminalView: LocalProcessTerminalView {
         showHighlight(false)
         let paths = Self.paths(from: sender.draggingPasteboard)
         guard !paths.isEmpty else { return false }
-        rememberImages(paths)
-        pasteText(paths.map(Self.escape).joined(separator: " ") + " ")
+        pastePaths(paths)
         window?.makeFirstResponder(self)
         return true
     }
@@ -391,13 +393,14 @@ final class DropTerminalView: LocalProcessTerminalView {
         let pb = NSPasteboard.general
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
            !urls.isEmpty {
-            rememberImages(urls.map(\.path))
-            pasteText(urls.map { Self.escape($0.path) }.joined(separator: " ") + " ")
+            pastePaths(urls.map(\.path))
             return
         }
         let hasImage = pb.availableType(from: [.png, .tiff]) != nil
         if hasImage && pb.string(forType: .string) == nil {
-            if claudeActive() {
+            if upload != nil {
+                pastePaths(Self.paths(from: pb)) // the clipboard there doesn't have it
+            } else if claudeActive() {
                 rememberImages(Self.paths(from: pb)) // a copy, to paste again if the message is stacked
                 send(txt: "\u{16}") // Ctrl+V
             } else {
@@ -408,6 +411,109 @@ final class DropTerminalView: LocalProcessTerminalView {
         }
         if let text = pb.string(forType: .string) { remember(text) }
         super.paste(sender)
+    }
+
+    // MARK: Viewers on other computers (see Live)
+
+    private var viewers: [LiveConnection] = []
+    /// The latest output, so a viewer that joins gets the screen and some history.
+    private var replay = Data()
+    private var replayTrimmed = false
+    /// The grid follows a viewer's window, not this one's, until you click or type here.
+    private var fitted = false
+
+    private func record(_ slice: ArraySlice<UInt8>) {
+        replay.append(contentsOf: slice)
+        if replay.count > 1 << 20 {
+            var tail = Data(replay.suffix(512 << 10))
+            if let line = tail.firstIndex(of: 10) { tail = Data(tail[line...]) } // not from the middle of a sequence
+            replay = tail
+            replayTrimmed = true
+        }
+        if !viewers.isEmpty { let data = Data(slice); viewers.forEach { $0.send(data) } }
+    }
+
+    /// The tab starts over: earlier output no longer says anything about the screen.
+    func forgetOutput() {
+        replay = Data()
+        replayTrimmed = false
+        viewers.forEach { $0.send(Data("\u{1b}c".utf8)) }
+    }
+
+    func addViewer(_ c: LiveConnection) {
+        let t = getTerminal()
+        var start = "\u{1b}c", end = ""
+        if replayTrimmed { // modes set long ago, before what's kept
+            if t.isCurrentBufferAlternate { start += "\u{1b}[?1049h" }
+            if t.bracketedPasteMode { end += "\u{1b}[?2004h" }
+            if t.applicationCursor { end += "\u{1b}[?1h" }
+            switch t.mouseMode {
+            case .off: break
+            case .anyEvent: end += "\u{1b}[?1003h\u{1b}[?1006h"
+            case .buttonEventTracking: end += "\u{1b}[?1002h\u{1b}[?1006h"
+            default: end += "\u{1b}[?1000h\u{1b}[?1006h"
+            }
+        }
+        c.send(Data(start.utf8) + replay + Data(end.utf8))
+        viewers.append(c)
+        // The agent redraws when the size changes: make sure it does, even for a window of the same size.
+        if let size = c.size, (size.cols, size.rows) == (t.cols, t.rows) { setGrid(size.cols, max(5, size.rows - 1)) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self, weak c] in if let c { self?.fit(c) } }
+    }
+
+    func removeViewer(_ c: LiveConnection) {
+        viewers.removeAll { $0 === c }
+        if viewers.isEmpty { takeBack() }
+    }
+
+    func dropViewers() { viewers.forEach { $0.finish() }; viewers = []; takeBack() }
+
+    func fit(_ c: LiveConnection) {
+        guard let size = c.size, viewers.contains(where: { $0 === c }) else { return }
+        setGrid(min(max(size.cols, 20), 1000), min(max(size.rows, 5), 500))
+    }
+
+    private func setGrid(_ cols: Int, _ rows: Int) {
+        let t = getTerminal()
+        fitted = true
+        guard t.cols != cols || t.rows != rows else { return }
+        t.resize(cols: cols, rows: rows)
+        sizeChanged(source: self, newCols: cols, newRows: rows)
+        needsDisplay = true
+    }
+
+    func takeBack() {
+        guard fitted else { return }
+        fitted = false
+        super.setFrameSize(frame.size)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        if fitted, newSize == frame.size { return }
+        fitted = false
+        super.setFrameSize(newSize)
+    }
+
+    private static let ownerMonitor: Any? = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        (event.window?.firstResponder as? DropTerminalView)?.takeBack()
+        return event
+    }
+
+    // MARK: Files for a session on another computer
+
+    /// Set while the session runs on another computer: copies files there and answers with their paths there.
+    var upload: (([String], @escaping ([String]) -> Void) -> Void)?
+
+    private func pastePaths(_ paths: [String]) {
+        guard !paths.isEmpty else { return }
+        guard let upload else {
+            rememberImages(paths)
+            pasteText(paths.map(Self.escape).joined(separator: " ") + " ")
+            return
+        }
+        upload(paths) { [weak self] there in
+            if there.isEmpty { NSSound.beep() } else { self?.pasteText(there.map(Self.escape).joined(separator: " ") + " ") }
+        }
     }
 
     private func canAccept(_ pb: NSPasteboard) -> Bool {
