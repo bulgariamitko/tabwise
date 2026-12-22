@@ -32,6 +32,8 @@ enum Live {
         var repo: RepoSync.Source?
         /// Claude setup along with the memory.
         var full: Bool?
+        /// Which project a folder without git is (ProjectFiles).
+        var project: String?
     }
 
     struct Response: Codable {
@@ -43,6 +45,10 @@ enum Live {
         var git: RepoSync.State?
         /// What was typed but not sent, to go along with the session.
         var draft: String?
+        /// The home folder there, and whether the project's folder was recognized from an earlier move.
+        var home: String?
+        var known: Bool?
+        var hasGit: Bool?
     }
 
     /// One session as another computer sees it.
@@ -282,8 +288,9 @@ final class LiveServer {
             c.send(Live.line(Live.Response(error: error)))
             flush(c)
         case "prepare":
-            switch RepoSync.prepare(request.repo, hint: request.cwd, name: request.name ?? "session") {
-            case .success(let p): c.send(Live.line(Live.Response(cwd: p.cwd, note: p.note)))
+            switch RepoSync.prepare(request.repo, hint: request.cwd, name: request.name ?? "session", project: request.project) {
+            case .success(let p): c.send(Live.line(Live.Response(cwd: p.cwd, note: p.note, home: NSHomeDirectory(), known: p.known,
+                                                                           hasGit: FileManager.default.fileExists(atPath: p.cwd + "/.git"))))
             case .failure(let e): c.send(Live.line(Live.Response(error: e.text)))
             }
             flush(c)
@@ -427,6 +434,11 @@ enum LiveCLI {
             guard let session = r.session else { break }
             if let error = ConversationFiles.pack(session, to: .standardOutput) { fail(error) }
             exit(0)
+        case ("files", let r?): // one line about them, then the list
+            guard let cwd = r.cwd else { break }
+            let found = ProjectFiles.scan(cwd, whole: r.full == true)
+            Live.write(1, Live.line(found.scan) + found.list)
+            exit(0)
         case ("setup-in", let r?):
             guard let cwd = r.cwd else { break }
             switch ClaudeSetup().unpack(.standardInput, cwd: cwd) {
@@ -443,7 +455,7 @@ enum LiveCLI {
             exit(0)
         default: break
         }
-        fail("Usage: Tabwise --live watch|call|attach|import|export|setup-in|setup-out|put")
+        fail("Usage: Tabwise --live watch|call|attach|import|export|files|setup-in|setup-out|put")
     }
 
     private static func fail(_ text: String) -> Never {

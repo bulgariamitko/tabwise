@@ -34,7 +34,7 @@ enum RepoSync {
 
     static let missing = "git isn't installed on that Mac. Install it there (in Terminal: xcode-select --install) and try again."
 
-    static func run(_ args: [String], in cwd: String? = nil, timeout: TimeInterval = 120) -> (ok: Bool, out: String) {
+    static func run(_ args: [String], in cwd: String? = nil, timeout: TimeInterval = 120, errors: Bool = true) -> (ok: Bool, out: String) {
         guard let git else { return (false, missing) }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: git)
@@ -46,7 +46,7 @@ enum RepoSync {
         p.environment = env
         let pipe = Pipe()
         p.standardOutput = pipe
-        p.standardError = pipe
+        p.standardError = errors ? pipe : FileHandle.nullDevice
         p.standardInput = FileHandle.nullDevice
         guard (try? p.run()) != nil else { return (false, "git couldn't be started.") }
         let killer = DispatchWorkItem { p.terminate() }
@@ -116,7 +116,9 @@ enum RepoSync {
 
     /// The project's folder on this computer: the one that's already here, brought up to date, or a new clone in
     /// ~/Tabwise. Without a repository, an existing folder or an empty new one.
-    static func prepare(_ source: Source?, hint: String?, name: String) -> Result<(cwd: String, note: String?), Failure> {
+    /// `project` names a folder that isn't under git, so the same one is found again next time; `known` says it was.
+    static func prepare(_ source: Source?, hint: String?, name: String, project: String? = nil, state: URL = Live.dir)
+        -> Result<(cwd: String, note: String?, known: Bool), Failure> {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser.path
         let projects = home + "/Tabwise"
@@ -128,10 +130,18 @@ enum RepoSync {
             return t.isEmpty ? "project" : t
         }
         guard let source else {
-            if let hint, isFolder(hint) { return .success((hint, nil)) }
-            let dir = projects + "/" + folderName(name)
+            let recorded = ProjectFiles.projects(state)
+            if let project, let dir = recorded.first(where: { $0.value == project && isFolder($0.key) })?.key { return .success((dir, nil, true)) }
+            func taken(_ dir: String) -> Bool { project != nil && recorded[dir] != nil } // another project with the same name
+            if let hint, isFolder(hint), !taken(hint), !ProjectFiles.tooBroad(hint) {
+                if let project { ProjectFiles.remember(hint, project, state: state) }
+                return .success((hint, nil, false))
+            }
+            var dir = projects + "/" + folderName(name), n = 2
+            while taken(dir) { dir = projects + "/\(folderName(name))-\(n)"; n += 1 }
             do { try fm.createDirectory(atPath: dir, withIntermediateDirectories: true) } catch { return .failure(Failure(text: error.localizedDescription)) }
-            return .success((dir, nil))
+            if let project { ProjectFiles.remember(dir, project, state: state) }
+            return .success((dir, nil, false))
         }
         guard git != nil else { return .failure(Failure(text: missing)) }
         let wanted = identity(source.url)
@@ -145,7 +155,7 @@ enum RepoSync {
         }
         let base = folderName((wanted as NSString).lastPathComponent)
         for dir in [hint, projects + "/" + base].compactMap({ $0 }) {
-            if let found = root(dir) { let note = update(found, source.branch); return .success((inside(found), note)) } // the folder may only come with the update
+            if let found = root(dir) { let note = update(found, source.branch); return .success((inside(found), note, true)) } // the folder may only come with the update
         }
         var dest = projects + "/" + base, n = 2
         while fm.fileExists(atPath: dest) { dest = projects + "/\(base)-\(n)"; n += 1 }
@@ -154,7 +164,7 @@ enum RepoSync {
         var last = ""
         for url in [source.url] + otherForm(source.url) {
             let r = run(["clone", "--", url, dest], timeout: 1200)
-            if r.ok { let note = update(dest, source.branch); return .success((inside(dest), note)) }
+            if r.ok { let note = update(dest, source.branch); return .success((inside(dest), note, true)) }
             last = r.out
         }
         return .failure(Failure(text: "git clone failed. Check that this computer can get to \(source.url) (is it logged in to GitHub?):\n" + tail(last)))

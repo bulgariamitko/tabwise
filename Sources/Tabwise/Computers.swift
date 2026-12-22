@@ -311,13 +311,12 @@ extension DeckStore {
     private enum Files { case cancel, go(RepoSync.Source?) }
 
     /// Before a session leaves a computer: its project's changes have to be on the git server to get to the other
-    /// one, so anything not committed or not pushed is asked about, every time.
-    private func settle(_ git: RepoSync.State, name: String, verb: String, push: (String?) async -> String?) async -> Files {
+    /// one, so anything not committed or not pushed is asked about, every time. A folder that isn't under git (or has
+    /// no git server) is copied as a whole instead.
+    private func settle(_ git: RepoSync.State, cwd: String, home: String, name: String, verb: String, push: (String?) async -> String?) async -> Files {
         guard let source = git.source else {
-            let why = git.gitMissing ? "git isn't installed there, so the project's files can't be moved."
-                : !git.isRepo ? "The folder isn't a git project, so its files can't be moved."
-                : "The project has no git server (remote “origin”) or isn't on a branch, so its files can't be moved."
-            return ask("\(verb) only the conversation?", why + " The session will continue in a folder without them.",
+            guard ProjectFiles.tooBroad(cwd, home: home) else { return .go(nil) }
+            return ask("\(verb) only the conversation?", "This session runs in \(cwd), which holds much more than one project, so its files stay where they are.",
                        ["\(verb) Only the Conversation", "Cancel"]).button == 0 ? .go(nil) : .cancel
         }
         let branch = source.branch
@@ -344,6 +343,28 @@ extension DeckStore {
             }
         }
         return .go(source)
+    }
+
+    /// Asks before copying a lot.
+    private func agrees(_ s: ProjectFiles.Scan, name: String, verb: String) -> Bool {
+        guard s.bytes > 2_000_000_000 else { return true }
+        return ask("\(verb) “\(name)” with all its files?", "The project's files \(s.whole ? "" : "that git leaves out ")are \(ByteCountFormatter.string(fromByteCount: s.bytes, countStyle: .file)) (\(s.count) files). Only what changed is copied the next time.",
+                   ["Copy Them and \(verb)", "Cancel"]).button == 0
+    }
+
+    private static func copying(_ s: ProjectFiles.Scan) -> String {
+        "Copying \(s.count) project files (\(ByteCountFormatter.string(fromByteCount: s.bytes, countStyle: .file)))…"
+    }
+
+    /// The project's root for a session in `cwd`.
+    private static func root(_ cwd: String, _ source: RepoSync.Source?) -> String {
+        guard let sub = source?.sub, !sub.isEmpty, cwd.hasSuffix("/" + sub) else { return cwd }
+        return String(cwd.dropLast(sub.count + 1))
+    }
+
+    /// "/Users/me" of a path in someone's home folder.
+    private static func homeOf(_ path: String) -> String {
+        "/" + path.split(separator: "/").prefix(2).joined(separator: "/")
     }
 
     /// "/Users/me/x" as "~/x", so the same place is tried on the other computer.
@@ -402,14 +423,21 @@ extension DeckStore {
         defer { tab.moving = nil }
         func fail(_ text: String) { _ = ask("“\(name)” wasn't sent to \(c.name)", text, ["OK"]) }
         let git = await Self.offMain { RepoSync.inspect(cwd) }
-        let files = await settle(git, name: name, verb: "Send") { message in
+        let files = await settle(git, cwd: cwd, home: NSHomeDirectory(), name: name, verb: "Send") { message in
             tab.moving = message == nil ? "Pushing…" : "Committing and pushing…"
             return await Self.offMain { RepoSync.push(cwd, commit: message) }
         }
         guard case .go(let source) = files else { return }
+        let root = Self.root(cwd, source), broad = source == nil && ProjectFiles.tooBroad(cwd)
+        tab.moving = "Looking at the project's files…"
+        let extra = broad ? nil : await Self.offMain { ProjectFiles.scan(root, whole: source == nil) }
+        if let extra, !agrees(extra.scan, name: name, verb: "Send") { return }
         tab.moving = "Preparing the project on \(c.name)…"
-        let ready = await c.call(Live.Request(op: "prepare", cwd: Self.homeRelative(cwd), name: tab.folderName, repo: source))
+        let ready = await c.call(Live.Request(op: "prepare", cwd: Self.homeRelative(cwd), name: tab.folderName, repo: source, project: extra?.scan.project))
         guard let there = ready.cwd else { fail(ready.error ?? "No folder there."); return }
+        guard ready.home != nil || (extra?.scan.count ?? 0) == 0 else {
+            fail("Tabwise on \(c.name) is an older version that can't take the project's files. Update it there, or quit and reopen it if it was just updated."); return
+        }
         if let note = ready.note {
             guard ask("Continue with the project as it is on \(c.name)?", note, ["Continue", "Cancel"]).button == 0 else { return }
         }
@@ -426,6 +454,22 @@ extension DeckStore {
         let draft = tab.pendingDraft ?? tab.draft
         func back(_ text: String) { if wasRunning { wake(tab) }; fail(text) }
         guard await SessionTab.gone(pids) else { back("The session here didn't stop."); return }
+        if let extra, extra.scan.count > 0, let home = ready.home {
+            let moving = tab.moving
+            tab.moving = Self.copying(extra.scan)
+            let to = ProjectFiles.Remote(computer: c, dir: Self.root(there, source))
+            // A git history that was already there isn't mixed with this one, unless it came from here.
+            let skipGit = ready.known != true && ready.hasGit == true
+            let error = await Self.offMain {
+                ProjectFiles.copy(local: root, remote: to, toRemote: true, list: extra.scan.whole ? nil : extra.list,
+                                  skipGit: skipGit, kept: ProjectFiles.keptFolder(home: home))
+            }
+            if let error, ask("Continue without some of the files?", "Not everything could be copied to \(c.name):\n" + error, ["Continue", "Cancel"]).button != 0 {
+                if wasRunning { wake(tab) }
+                return
+            }
+            tab.moving = moving
+        }
         let moved = await c.run(c.live("import", Live.Request(op: "import", session: session, cwd: there)),
                                 feed: { ConversationFiles.pack(session, to: $0) })
         guard moved.ok else { back(c.explain(moved.status, moved.err)); return }
@@ -472,22 +516,35 @@ extension DeckStore {
         defer { step(nil) }
         let state = await c.call(Live.Request(op: "git", cwd: s.cwd))
         guard let git = state.git else { fail(state.error ?? "No answer about the project."); return }
-        let files = await settle(git, name: s.name, verb: "Bring") { message in
+        let files = await settle(git, cwd: s.cwd, home: Self.homeOf(s.cwd), name: s.name, verb: "Bring") { message in
             step(message == nil ? "Pushing…" : "Committing and pushing…")
             return await c.call(Live.Request(op: "push", cwd: s.cwd, message: message, commit: message != nil)).error
         }
         guard case .go(let source) = files else { return }
+        let root = Self.root(s.cwd, source), broad = source == nil && ProjectFiles.tooBroad(s.cwd, home: Self.homeOf(s.cwd))
+        var extra: (scan: ProjectFiles.Scan, list: Data)?
+        if !broad {
+            step("Looking at the project's files…")
+            let r = await c.run(c.live("files", Live.Request(op: "files", cwd: root, full: source == nil)))
+            guard r.ok, let end = r.out.firstIndex(of: 10), let scan = try? Live.decoder.decode(ProjectFiles.Scan.self, from: r.out[..<end]) else {
+                fail(r.ok ? "\(c.name) didn't say which files the project has. Update Tabwise there." : c.explain(r.status, r.err)); return
+            }
+            guard agrees(scan, name: s.name, verb: "Bring") else { return }
+            extra = (scan, Data(r.out[(end + 1)...]))
+        }
         step("Preparing the project…")
         let hint = viewer?.remote?.home ?? Self.homeRelative(s.cwd)
         let folder = (s.cwd as NSString).lastPathComponent
-        let here: String
-        switch await Self.offMain({ RepoSync.prepare(source, hint: hint, name: folder) }) {
+        let here: String, known: Bool
+        let project = extra?.scan.project
+        switch await Self.offMain({ RepoSync.prepare(source, hint: hint, name: folder, project: project) }) {
         case .failure(let e): fail(e.text); return
         case .success(let p):
             if let note = p.note {
                 guard ask("Continue with the project as it is here?", note, ["Continue", "Cancel"]).button == 0 else { return }
             }
             here = p.cwd
+            known = p.known
         }
         step("Moving the conversation…")
         let stopped = await c.call(Live.Request(op: "stop", tab: s.id))
@@ -497,6 +554,19 @@ extension DeckStore {
             fail(text)
         }
         if let error = stopped.error { await back(error); return }
+        if let extra, extra.scan.count > 0 {
+            step(Self.copying(extra.scan))
+            let from = ProjectFiles.Remote(computer: c, dir: root), to = Self.root(here, source)
+            let skipGit = !known && FileManager.default.fileExists(atPath: to + "/.git")
+            let error = await Self.offMain {
+                ProjectFiles.copy(local: to, remote: from, toRemote: false, list: extra.scan.whole ? nil : extra.list,
+                                  skipGit: skipGit, kept: ProjectFiles.keptFolder(home: NSHomeDirectory()))
+            }
+            if let error, ask("Continue without some of the files?", "Not everything could be copied here:\n" + error, ["Continue", "Cancel"]).button != 0 {
+                await back("Cancelled. It goes on on \(c.name)."); return
+            }
+            step("Moving the conversation…")
+        }
         let moved = await c.run(c.live("export", Live.Request(op: "export", session: session)),
                                 drain: { ConversationFiles.unpack($0, session: session, cwd: here) })
         guard moved.ok else { await back(c.explain(moved.status, moved.err)); return }
